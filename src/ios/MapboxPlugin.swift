@@ -3269,12 +3269,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     func inspectStyleStructure(command: CDVInvokedUrlCommand) {
         rememberCommand(command)
         runForSession {
-            guard let mapView = self.mapView else {
+            guard let map = self.mapView?.mapboxMap else {
                 self.sendError("Map is not initialized.", command)
                 return
             }
 
-            let map = mapView.mapboxMap
             guard !map.allLayerIdentifiers.isEmpty else {
                 self.sendError("Style is not loaded.", command)
                 return
