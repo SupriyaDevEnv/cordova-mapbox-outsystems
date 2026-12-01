@@ -239,12 +239,20 @@ module.exports = function start(win, send, options) {
     });
   }
 
+  // An animation that ends (a popup or sheet fading/sliding in) keeps regions
+  // updating every frame even when its element was invisible, and therefore not
+  // yet tracked, when it started. Endless animations (spinners, a pulsing GPS
+  // dot) only do so when they move a tracked element.
+  function finite(animation) {
+    try { return isFinite(animation.effect.getComputedTiming().endTime); } catch (e) { return false; }
+  }
+
   function animating() {
     return doc.getAnimations && doc.getAnimations().some(function (animation) {
       var target = animation.effect && animation.effect.target;
-      return animation.playState === 'running' && target && observed.some(function (element) {
+      return animation.playState === 'running' && target && (finite(animation) || observed.some(function (element) {
         return target === element || target.contains(element);
-      });
+      }));
     });
   }
 
@@ -257,16 +265,34 @@ module.exports = function start(win, send, options) {
     });
   }
 
-  var observer = new win.MutationObserver(schedule);
+  // After any change, scan again once the page has settled. Some UI appears
+  // without an event the tracker can see (script-driven animations, delayed
+  // layout), and the first tap on it would otherwise reach the map.
+  var SETTLE_MS = [150, 500];
+  var settleTimers = [];
+  function clearSettle() {
+    settleTimers.forEach(function (timer) { win.clearTimeout(timer); });
+    settleTimers = [];
+  }
+  function changed() {
+    if (stopped) return;
+    schedule();
+    clearSettle();
+    settleTimers = SETTLE_MS.map(function (delay) {
+      return win.setTimeout(function () { schedule(); }, delay);
+    });
+  }
+
+  var observer = new win.MutationObserver(changed);
   observer.observe(doc.documentElement, {
     childList: true, subtree: true, attributes: true,
     attributeFilter: ['class', 'style', 'hidden', 'aria-expanded', 'aria-hidden',
       'role', 'data-button', 'data-map-touch-region', 'data-mapbox-map', 'contenteditable']
   });
   var events = ['transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'load'];
-  events.forEach(function (name) { doc.addEventListener(name, schedule, true); });
-  win.addEventListener('resize', schedule);
-  win.addEventListener('scroll', schedule, true);
+  events.forEach(function (name) { doc.addEventListener(name, changed, true); });
+  win.addEventListener('resize', changed);
+  win.addEventListener('scroll', changed, true);
   win.addEventListener('pagehide', stop);
 
   function stop() {
@@ -276,9 +302,10 @@ module.exports = function start(win, send, options) {
     if (resizeObserver) resizeObserver.disconnect();
     if (frame !== null) win.cancelAnimationFrame(frame);
     if (retry !== null) win.clearTimeout(retry);
-    events.forEach(function (name) { doc.removeEventListener(name, schedule, true); });
-    win.removeEventListener('resize', schedule);
-    win.removeEventListener('scroll', schedule, true);
+    clearSettle();
+    events.forEach(function (name) { doc.removeEventListener(name, changed, true); });
+    win.removeEventListener('resize', changed);
+    win.removeEventListener('scroll', changed, true);
     win.removeEventListener('pagehide', stop);
     observed = [];
     lastRects = null;

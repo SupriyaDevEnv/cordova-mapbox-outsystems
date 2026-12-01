@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed:** the first tap on a popup, dialog or sheet that had just appeared could reach the map instead of the page; the second tap worked. Touch regions are now scanned again 150 ms and 500 ms after any page change, and every frame while a finite animation runs anywhere on the page, so UI that fades or slides in without an event the tracker can see is registered before it is tapped. Endless animations (spinners) only keep the scan running when they move a tracked element.
 - **Fixed (Android):** offline downloads failed with "Failed to prepare isolated offline storage". Mapbox Maps 11.30 allows one tile store location per app and throws on `TileStore.create(path)`, so every region is now stored in the shared tile store, keyed by `regionId`. Regions are reported `isolated: true` once their download completes. Regions downloaded into the old per-region folders must be downloaded again.
 - **Changed (Android):** `initializeOffline` no longer limits zoom to the downloaded range; the user can pan and zoom anywhere, and areas without stored tiles show the style background. Tiles already in the shared store (other regions, areas viewed online) can also appear. An explicit `minZoom`/`maxZoom` still applies.
 - **Changed (Android):** plugin errors now log the underlying exception to logcat; the message returned to JavaScript is unchanged.

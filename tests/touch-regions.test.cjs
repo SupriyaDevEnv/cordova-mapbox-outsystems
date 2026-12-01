@@ -137,6 +137,51 @@ test('updates during relevant animations, observes replacement elements, and cle
   assert.ok(!h.doc.listeners.has('touchend'), 'never synthesize clicks');
 });
 
+test('a popup that becomes visible without any event is registered by the settle scan', async () => {
+  const popup = element(100, 100, 50, 40, { opacity: '0' });
+  const h = host([popup]); const sent = [];
+  const controller = start(h.win, rects => sent.push(rects));
+  await controller.ready;
+  assert.deepEqual(sent, [[]], 'invisible popup is not a page region yet');
+  // The popup is inserted invisible, then a script fades it in: no DOM event fires.
+  h.observers.forEach(observer => observer.callback());
+  await h.frame();
+  assert.equal(sent.length, 1);
+  assert.equal(h.timers.size, 2, 'settle scans are queued after the change');
+  popup.style = {};
+  const settle = [...h.timers.values()]; h.timers.clear();
+  settle.forEach(callback => callback());
+  await h.frame();
+  assert.deepEqual(sent.at(-1), [{ x: 200, y: 200, width: 100, height: 80 }], 'first tap on the popup now stays in the page');
+  // A new change restarts the settle scans instead of stacking them.
+  h.win.emit('resize'); h.win.emit('resize');
+  assert.equal(h.timers.size, 2);
+  controller.stop();
+  assert.equal(h.timers.size, 0, 'close cancels pending settle scans');
+});
+
+test('a finite animation keeps regions updating even before its element is tracked', async () => {
+  const popup = element(100, 100, 50, 40, { opacity: '0' });
+  // The animated element is a wrapper the tracker does not observe (e.g. a dialog
+  // layer whose child becomes the control), so only a finite-animation rule follows it.
+  const layer = element(0, 0, 400, 400);
+  const h = host([popup]); const sent = [];
+  const controller = start(h.win, rects => sent.push(rects));
+  await controller.ready;
+  h.doc.animations = [{ playState: 'running', effect: { target: layer, getComputedTiming: () => ({ endTime: 300 }) } }];
+  h.doc.emit('animationstart'); await h.frame();
+  assert.equal(h.frames.size, 1, 'keeps scanning while the popup animates in');
+  popup.style = {};
+  await h.frame();
+  assert.deepEqual(sent.at(-1), [{ x: 200, y: 200, width: 100, height: 80 }]);
+  // An endless animation on an untracked element (a spinner) does not keep scanning.
+  const spinner = element(300, 300, 10, 10);
+  h.doc.animations = [{ playState: 'running', effect: { target: spinner, getComputedTiming: () => ({ endTime: Infinity }) } }];
+  await h.frame();
+  assert.equal(h.frames.size, 0);
+  controller.stop();
+});
+
 test('failed bridge update retries the same rectangles and close cancels retry', async () => {
   const h = host([element(1, 1, 2, 2)]); let calls = 0;
   const controller = start(h.win, () => { calls++; if (calls === 1) return Promise.reject(new Error('transient')); });
