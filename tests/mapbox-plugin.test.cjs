@@ -44,14 +44,30 @@ test('initialize rejects invalid zoom bounds before calling native code', async 
   assert.strictEqual(calls.filter((c) => c.action === 'initialize').length, 0);
 });
 
-test('setJsonGroupVisibility forwards options to its native action', async () => {
+test('ToggleOverlays forwards options to its native action', async () => {
   const { api, calls } = loadPlugin((action, args, ok) => ok({ groupId: args[0].groupId }));
   const options = { groupId: 'roads', visible: false };
-  const result = await api.setJsonGroupVisibility(options);
+  const result = await api.ToggleOverlays(options);
 
-  assert.strictEqual(calls[0].action, 'setJsonGroupVisibility');
+  assert.strictEqual(calls[0].action, 'ToggleOverlays');
   assert.strictEqual(calls[0].args[0], options);
   assert.strictEqual(result.groupId, 'roads');
+});
+
+test('ToggleMultipleOverlays sends a single batch and returns native results', async () => {
+  const { api, calls } = loadPlugin((action, args, ok) => ok({ groups: args[0].overlays, reloaded: true }));
+  const options = { overlays: [{ groupId: 'roads', visible: true }, { groupId: 'parks', visible: false }] };
+  const result = await api.ToggleMultipleOverlays(options);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'ToggleMultipleOverlays');
+  assert.deepEqual(result.groups, options.overlays);
+  assert.equal(result.reloaded, true);
+});
+
+test('ToggleMultipleOverlays propagates native failures and cancellation', async () => {
+  const { api } = loadPlugin((action, args, ok, fail) => fail('Map closed; operation cancelled.'));
+  await assert.rejects(api.ToggleMultipleOverlays({ overlays: [{ groupId: 'roads', visible: false }] }),
+    error => error.code === 'MAPBOX_OPERATION_CANCELLED');
 });
 
 test('isCancellationError recognises codes and legacy messages only', () => {

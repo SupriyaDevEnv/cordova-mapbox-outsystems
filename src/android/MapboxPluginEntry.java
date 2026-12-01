@@ -35,6 +35,7 @@ import java.io.File;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -561,8 +562,11 @@ private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 25.0f;
             case "inspectStyleStructure":
                 inspectStyleStructure(callbackContext);
                 return true;
-            case "setJsonGroupVisibility":
-                setJsonGroupVisibility(options, callbackContext);
+            case "ToggleOverlays":
+                ToggleOverlays(options, callbackContext);
+                return true;
+            case "ToggleMultipleOverlays":
+                ToggleMultipleOverlays(options, callbackContext);
                 return true;
             default:
                 return false;
@@ -812,13 +816,14 @@ if (gestures != null) {
         return directory;
     }
 
+    /**
+     * Mapbox allows one tile store location per app: TileStore.create(path) for a second
+     * location throws java.lang.Error. Every region therefore lives in the shared tile store,
+     * keyed by its regionId; the region folder still holds its marker and map data.
+     */
     private TileStore offlineRegionTileStore(String regionId) throws IOException {
-        legacyOfflineTileStore();
-        File tilePath = new File(offlineRegionDirectory(regionId, true), "tiles");
-        if (!tilePath.isDirectory() && !tilePath.mkdirs()) {
-            throw new IOException("Unable to create offline region tile storage.");
-        }
-        return TileStore.create(tilePath.getAbsolutePath());
+        offlineRegionDirectory(regionId, true);
+        return legacyOfflineTileStore();
     }
 
     private String offlineRegionDataPath(String regionId) throws IOException {
@@ -850,18 +855,8 @@ if (gestures != null) {
 
     private List<OfflineStoreEntry> offlineStoreEntries() throws IOException {
         List<OfflineStoreEntry> entries = new ArrayList<>();
+        // All regions share one tile store (see offlineRegionTileStore).
         entries.add(new OfflineStoreEntry(legacyOfflineTileStore(), false));
-        File root = offlineRegionRoot(false);
-        File[] directories = root.listFiles(File::isDirectory);
-        if (directories != null) {
-            for (File directory : directories) {
-                File tilePath = new File(directory, "tiles");
-                if (tilePath.isDirectory()) {
-                    entries.add(new OfflineStoreEntry(
-                        TileStore.create(tilePath.getAbsolutePath()), true));
-                }
-            }
-        }
         return entries;
     }
 
@@ -890,8 +885,9 @@ if (gestures != null) {
             }
             for (TileRegion region : result.getValue()) {
                 OfflineRegionEntry existing = regions.get(region.getId());
-                if (existing == null || entry.isolated) {
-                    regions.put(region.getId(), new OfflineRegionEntry(region, entry.isolated));
+                boolean isolated = entry.isolated || isOfflineRegionMarkedComplete(region.getId());
+                if (existing == null || isolated) {
+                    regions.put(region.getId(), new OfflineRegionEntry(region, isolated));
                 }
             }
             loadOfflineRegions(stores, index + 1, regions, readError, callback);
@@ -3254,8 +3250,11 @@ gestures.addOnMoveListener(moveGestureListener);
         }
 
         // Keep the camera within the downloaded zoom range; geography remains world-wide.
-        Double savedMin = metadataNumber(metadata, "minZoom");
-        Double savedMax = metadataNumber(metadata, "maxZoom");
+        // initializeOffline maps are not restricted: the user can move and zoom freely,
+        // and areas without downloaded tiles simply stay empty.
+        boolean offlineSession = activeOfflineRegionStore != null;
+        Double savedMin = offlineSession ? null : metadataNumber(metadata, "minZoom");
+        Double savedMax = offlineSession ? null : metadataNumber(metadata, "maxZoom");
         double minZoom = Math.max(
             savedMin != null ? savedMin : MIN_OFFLINE_ZOOM,
             initialCameraMinZoom != null ? initialCameraMinZoom : MIN_OFFLINE_ZOOM
@@ -3321,15 +3320,10 @@ gestures.addOnMoveListener(moveGestureListener);
                     return;
                 }
 
-                TileStore legacyStore = legacyOfflineTileStore();
-                TileStore isolatedStore = null;
+                TileStore sharedStore = legacyOfflineTileStore();
                 File regionDirectory = offlineRegionDirectory(regionId, false);
-                File tilePath = new File(regionDirectory, "tiles");
-                if (tilePath.isDirectory()) {
-                    isolatedStore = TileStore.create(tilePath.getAbsolutePath());
-                }
-                legacyStore.removeTileRegion(regionId);
-                if (isolatedStore != null) isolatedStore.removeTileRegion(regionId);
+                boolean hasRegionDirectory = regionDirectory.isDirectory();
+                sharedStore.removeTileRegion(regionId);
                 setOfflineRegionComplete(regionId, false);
 
                 if (deleteStylePack) {
@@ -3337,8 +3331,8 @@ gestures.addOnMoveListener(moveGestureListener);
                     String previousDataPath = MapboxMapsOptions.getDataPath();
                     OfflineManager offlineManager;
                     try {
-                        if (isolatedStore != null) {
-                            MapboxMapsOptions.setTileStore(isolatedStore);
+                        if (hasRegionDirectory) {
+                            MapboxMapsOptions.setTileStore(sharedStore);
                             MapboxMapsOptions.setDataPath(offlineRegionDataPath(regionId));
                         }
                         offlineManager = new OfflineManager();
@@ -5456,104 +5450,229 @@ private boolean addMarkerInternal(
         });
     }
 
-    private void setJsonGroupVisibility(
+    private void ToggleOverlays(
         JSONObject options,
         CallbackContext callback
     ) {
         runForSession(() -> {
-            try {
-                String groupId = options.optString("groupId", "").trim();
-                boolean visible = options.optBoolean("visible", true);
+            String groupId = options.optString("groupId", "").trim();
+            boolean visible = options.optBoolean("visible", true);
+            if (groupId.isEmpty()) {
+                callback.error("groupId is required");
+                return;
+            }
 
-                if (groupId.isEmpty()) {
-                    callback.error("groupId is required");
-                    return;
+            pendingOverlayToggles.addLast(
+                new OverlayToggleRequest(groupId, visible, callback)
+            );
+            processNextOverlayToggle();
+        });
+    }
+
+    private void applyOverlayToggle(OverlayToggleRequest request) {
+        if (request.overlays != null) {
+            applyMultipleOverlayToggles(request.overlays, request.callback);
+            return;
+        }
+        CallbackContext callback = request.callback;
+        String groupId = request.groupId;
+        boolean visible = request.visible;
+        try {
+            if (mapView == null) {
+                callback.error("Map is not initialized.");
+                return;
+            }
+
+            Style currentStyle = mapView.getMapboxMap().getStyle();
+            if (currentStyle == null) {
+                callback.error("Style is not loaded.");
+                return;
+            }
+
+            JSONObject styleJson = new JSONObject(currentStyle.getStyleJSON());
+            JSONArray layers = styleJson.optJSONArray("layers");
+            if (layers == null) {
+                callback.error("No root-level layers found in style JSON");
+                return;
+            }
+
+            String requestedVisibility = visible ? "visible" : "none";
+            JSONArray matchedLayers = new JSONArray();
+            JSONArray updatedLayers = new JSONArray();
+
+            for (int i = 0; i < layers.length(); i++) {
+                JSONObject layer = layers.optJSONObject(i);
+                if (layer == null) {
+                    continue;
                 }
 
-                if (mapView == null) {
-                    callback.error("Map is not initialized.");
-                    return;
+                JSONObject metadata = layer.optJSONObject("metadata");
+                if (metadata == null) {
+                    continue;
                 }
 
-                Style currentStyle = mapView.getMapboxMap().getStyle();
-                if (currentStyle == null) {
-                    callback.error("Style is not loaded.");
-                    return;
+                String layerGroup = metadata
+                    .optString("mapbox:group", "")
+                    .trim();
+                if (!groupId.equals(layerGroup)) {
+                    continue;
                 }
 
-                JSONObject styleJson = new JSONObject(currentStyle.getStyleJSON());
-                JSONArray layers = styleJson.optJSONArray("layers");
-                if (layers == null) {
-                    callback.error("No root-level layers found in style JSON");
-                    return;
+                String layerId = layer.optString("id", "").trim();
+                if (layerId.isEmpty()) {
+                    continue;
                 }
 
-                String requestedVisibility = visible ? "visible" : "none";
-                JSONArray matchedLayers = new JSONArray();
-                JSONArray updatedLayers = new JSONArray();
-
-                for (int i = 0; i < layers.length(); i++) {
-                    JSONObject layer = layers.optJSONObject(i);
-                    if (layer == null) {
-                        continue;
-                    }
-
-                    JSONObject metadata = layer.optJSONObject("metadata");
-                    if (metadata == null) {
-                        continue;
-                    }
-
-                    String layerGroup = metadata
-                        .optString("mapbox:group", "")
-                        .trim();
-                    if (!groupId.equals(layerGroup)) {
-                        continue;
-                    }
-
-                    String layerId = layer.optString("id", "").trim();
-                    if (layerId.isEmpty()) {
-                        continue;
-                    }
-
-                    matchedLayers.put(layerId);
-
-                    JSONObject layout = layer.optJSONObject("layout");
-                    if (layout == null) {
-                        layout = new JSONObject();
-                        layer.put("layout", layout);
-                    }
-                    layout.put("visibility", requestedVisibility);
-                    updatedLayers.put(layerId);
+                matchedLayers.put(layerId);
+                JSONObject layout = layer.optJSONObject("layout");
+                if (layout == null) {
+                    layout = new JSONObject();
+                    layer.put("layout", layout);
                 }
+                layout.put("visibility", requestedVisibility);
+                updatedLayers.put(layerId);
+            }
 
-                if (matchedLayers.length() == 0) {
-                    JSONObject result = new JSONObject();
-                    result.put("groupId", groupId);
-                    result.put("visible", visible);
-                    result.put("matchedCount", 0);
-                    result.put("message", "No layers found for this group");
-                    callback.success(result);
-                    return;
-                }
-
+            if (matchedLayers.length() == 0) {
                 JSONObject result = new JSONObject();
-                result.put("method", "ROOT_STYLE_JSON_RELOAD");
                 result.put("groupId", groupId);
                 result.put("visible", visible);
-                result.put("requestedVisibility", requestedVisibility);
-                result.put("matchedCount", matchedLayers.length());
-                result.put("updatedCount", updatedLayers.length());
-                result.put("matchedLayers", matchedLayers);
-                result.put("updatedLayers", updatedLayers);
-                result.put("message", "Group visibility updated successfully");
-
-                loadReadyStyle(styleJson.toString(), null, result, callback);
-            } catch (Exception e) {
-                callback.error(
-                    "Failed to update group visibility: " + e.getMessage()
-                );
+                result.put("matchedCount", 0);
+                result.put("message", "No layers found for this group");
+                callback.success(result);
+                return;
             }
+
+            JSONObject result = new JSONObject();
+            result.put("method", "ROOT_STYLE_JSON_RELOAD");
+            result.put("groupId", groupId);
+            result.put("visible", visible);
+            result.put("requestedVisibility", requestedVisibility);
+            result.put("matchedCount", matchedLayers.length());
+            result.put("updatedCount", updatedLayers.length());
+            result.put("matchedLayers", matchedLayers);
+            result.put("updatedLayers", updatedLayers);
+            result.put("message", "Group visibility updated successfully");
+
+            loadReadyStyle(styleJson.toString(), null, result, callback);
+        } catch (Exception e) {
+            callback.error(
+                "Failed to update group visibility: " + e.getMessage()
+            );
+        }
+    }
+
+    private void processNextOverlayToggle() {
+        if (pendingStyle != null || processingOverlayToggles) {
+            return;
+        }
+
+        processingOverlayToggles = true;
+        try {
+            while (pendingStyle == null && !pendingOverlayToggles.isEmpty()) {
+                applyOverlayToggle(pendingOverlayToggles.removeFirst());
+            }
+        } finally {
+            processingOverlayToggles = false;
+        }
+    }
+
+    private static final class OverlayToggleRequest {
+        final String groupId;
+        final boolean visible;
+        final CallbackContext callback;
+        final JSONArray overlays;
+
+        OverlayToggleRequest(
+            String groupId,
+            boolean visible,
+            CallbackContext callback
+        ) {
+            this.groupId = groupId;
+            this.visible = visible;
+            this.callback = callback;
+            this.overlays = null;
+        }
+
+        OverlayToggleRequest(JSONArray overlays, CallbackContext callback) {
+            this.groupId = null;
+            this.visible = false;
+            this.callback = callback;
+            this.overlays = overlays;
+        }
+    }
+
+    private void ToggleMultipleOverlays(JSONObject options, CallbackContext callback) {
+        runForSession(() -> {
+            JSONArray overlays = options.optJSONArray("overlays");
+            if (overlays == null || overlays.length() == 0) {
+                callback.error("overlays must be a non-empty array.");
+                return;
+            }
+            java.util.HashSet<String> groups = new java.util.HashSet<>();
+            for (int i = 0; i < overlays.length(); i++) {
+                JSONObject item = overlays.optJSONObject(i);
+                Object group = item == null ? null : item.opt("groupId");
+                Object visible = item == null ? null : item.opt("visible");
+                if (!(group instanceof String) || ((String) group).trim().isEmpty()
+                        || !(visible instanceof Boolean)) {
+                    callback.error("Each overlay requires a non-empty groupId and boolean visible.");
+                    return;
+                }
+                if (!groups.add(((String) group).trim())) {
+                    callback.error("Duplicate overlay groupId.");
+                    return;
+                }
+            }
+            pendingOverlayToggles.addLast(new OverlayToggleRequest(overlays, callback));
+            processNextOverlayToggle();
         });
+    }
+
+    private void applyMultipleOverlayToggles(JSONArray overlays, CallbackContext callback) {
+        try {
+            if (mapView == null) { callback.error("Map is not initialized."); return; }
+            Style style = mapView.getMapboxMap().getStyle();
+            if (style == null) { callback.error("Style is not loaded."); return; }
+            JSONObject json = new JSONObject(style.getStyleJSON());
+            JSONArray layers = json.optJSONArray("layers");
+            if (layers == null) { callback.error("No root-level layers found in style JSON"); return; }
+            JSONArray groups = new JSONArray();
+            int total = 0;
+            for (int i = 0; i < overlays.length(); i++) {
+                JSONObject item = overlays.getJSONObject(i);
+                String groupId = item.getString("groupId").trim();
+                boolean visible = item.getBoolean("visible");
+                JSONArray matched = new JSONArray();
+                for (int j = 0; j < layers.length(); j++) {
+                    JSONObject layer = layers.optJSONObject(j);
+                    JSONObject metadata = layer == null ? null : layer.optJSONObject("metadata");
+                    if (metadata == null || !groupId.equals(metadata.optString("mapbox:group", "").trim())) continue;
+                    String id = layer.optString("id", "").trim();
+                    if (id.isEmpty()) continue;
+                    JSONObject layout = layer.optJSONObject("layout");
+                    if (layout == null) { layout = new JSONObject(); layer.put("layout", layout); }
+                    layout.put("visibility", visible ? "visible" : "none");
+                    matched.put(id);
+                }
+                total += matched.length();
+                JSONObject group = new JSONObject();
+                group.put("groupId", groupId);
+                group.put("visible", visible);
+                group.put("matchedCount", matched.length());
+                group.put("matchedLayers", matched);
+                groups.put(group);
+            }
+            JSONObject result = new JSONObject();
+            result.put("method", "ROOT_STYLE_JSON_RELOAD");
+            result.put("groups", groups);
+            result.put("matchedCount", total);
+            result.put("reloaded", total > 0);
+            if (total == 0) { callback.success(result); return; }
+            loadReadyStyle(json.toString(), null, result, callback);
+        } catch (Exception error) {
+            callback.error("Failed to update group visibility: " + error.getMessage());
+        }
     }
 
     private void setMapStyle(JSONObject options, CallbackContext callback) {
@@ -5580,6 +5699,9 @@ private boolean addMarkerInternal(
     // All style replacements use this gate. Never resolve readiness on a timer.
     private final Handler styleHandler = new Handler(Looper.getMainLooper());
     private StyleRequest pendingStyle;
+    private final ArrayDeque<OverlayToggleRequest> pendingOverlayToggles =
+        new ArrayDeque<>();
+    private boolean processingOverlayToggles;
 
     private static final class StyleRequest {
         final MapView view;
@@ -5613,20 +5735,24 @@ private boolean addMarkerInternal(
     private void finishStyle(StyleRequest request, String error) {
         if (pendingStyle != request || mapView != request.view) return;
         cancelPendingStyle();
-        if (request.callback.isFinished()) return;
-        if (error != null) { request.callback.error(error); return; }
-        if (request.successPayload != null) {
-            request.callback.success(request.successPayload);
-            return;
+        if (!request.callback.isFinished()) {
+            if (error != null) {
+                request.callback.error(error);
+            } else if (request.successPayload != null) {
+                request.callback.success(request.successPayload);
+            } else if (request.status == null) {
+                request.callback.success();
+            } else {
+                try {
+                    JSONObject result = new JSONObject();
+                    result.put("status", request.status);
+                    request.callback.success(result);
+                } catch (JSONException e) {
+                    request.callback.error("Failed to create style completion result.");
+                }
+            }
         }
-        if (request.status == null) { request.callback.success(); return; }
-        try {
-            JSONObject result = new JSONObject();
-            result.put("status", request.status);
-            request.callback.success(result);
-        } catch (JSONException e) {
-            request.callback.error("Failed to create style completion result.");
-        }
+        processNextOverlayToggle();
     }
 
     private void loadReadyStyle(String uri, String status, CallbackContext callback) {
@@ -5687,6 +5813,7 @@ private boolean addMarkerInternal(
         // Reconnect Mapbox networking switched off by initializeOffline.
         cleanupStep(() -> OfflineSwitch.getInstance().setMapboxStackConnected(true));
         cancelPendingStyle();
+        pendingOverlayToggles.clear();
         if (closeCallback != null) { closeCallback.success(); closeCallback = null; }
         for (CallbackContext pending : sessionCallbacks) {
             if (!pending.isFinished()) {
@@ -6001,12 +6128,13 @@ private boolean addMarkerInternal(
     }
 
     private String sanitizeError(String contextMessage, Throwable t) {
-        Log.e("MapboxPlugin", contextMessage);
+        // The caller gets only the generic message; logcat keeps the real cause.
+        Log.e("MapboxPlugin", contextMessage, t);
         return contextMessage;
     }
 
     private String sanitizeError(String contextMessage, Object t) {
-        Log.e("MapboxPlugin", contextMessage);
+        Log.e("MapboxPlugin", contextMessage + " Cause: " + t);
         return contextMessage;
     }
 

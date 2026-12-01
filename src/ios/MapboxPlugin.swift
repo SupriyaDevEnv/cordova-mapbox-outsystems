@@ -3517,12 +3517,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     func inspectStyleStructure(command: CDVInvokedUrlCommand) {
         rememberCommand(command)
         runForSession {
-            guard let mapView = self.mapView else {
+            guard let map = self.mapView?.mapboxMap else {
                 self.sendError("Map is not initialized.", command)
                 return
             }
 
-            let map = mapView.mapboxMap
             guard !map.allLayerIdentifiers.isEmpty else {
                 self.sendError("Style is not loaded.", command)
                 return
@@ -3580,6 +3579,24 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
     }
     private var pendingStyle: StyleRequest?
+    var queuedOverlayToggles: [() -> Void] = []
+    private var processingQueuedOverlayToggles = false
+
+    func enqueueOverlayToggle(_ operation: @escaping () -> Void) {
+        queuedOverlayToggles.append(operation)
+        processNextQueuedOverlayToggle()
+    }
+
+    func processNextQueuedOverlayToggle() {
+        guard pendingStyle == nil, !processingQueuedOverlayToggles else { return }
+        processingQueuedOverlayToggles = true
+        defer { processingQueuedOverlayToggles = false }
+
+        while pendingStyle == nil, !queuedOverlayToggles.isEmpty {
+            let operation = queuedOverlayToggles.removeFirst()
+            operation()
+        }
+    }
 
     private func cancelPendingStyle() {
         pendingStyle?.timeout?.cancel()
@@ -3596,6 +3613,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
         else if let status = request.status { sendSuccess(["status": status], request.command) }
         else { sendSuccess(request.command) }
+        processNextQueuedOverlayToggle()
     }
 
     private func loadReadyStyle(_ uri: StyleURI, status: String?, command: CDVInvokedUrlCommand) {
@@ -3669,6 +3687,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         OfflineSwitch.shared.isMapboxStackConnected = true
         resetRecenterAnimation()
         cancelPendingStyle()
+        queuedOverlayToggles.removeAll()
         if let id = closeCallbackId {
             closeCallbackId = nil
             sendSuccess(["closed": true], callbackId: id)
