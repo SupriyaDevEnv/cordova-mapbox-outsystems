@@ -418,6 +418,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         index: Int = 0,
         regions: [String: OfflineRegionEntry] = [:],
         readError: String? = nil,
+        onStoreProgress: ((Int, Int, Bool, String?) -> Void)? = nil,
         completion: @escaping ([String: OfflineRegionEntry]?, String?) -> Void
     ) {
         guard index < stores.count else {
@@ -425,9 +426,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             return
         }
         let entry = stores[index]
+        onStoreProgress?(index + 1, stores.count, false, nil)
         entry.store.allTileRegions { result in
             switch result {
             case .success(let tileRegions):
+                onStoreProgress?(index + 1, stores.count, true, nil)
                 var updated = regions
                 for region in tileRegions {
                     if updated[region.id] == nil || entry.isolated {
@@ -436,14 +439,17 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 }
                 self.loadOfflineRegions(
                     stores, index: index + 1, regions: updated,
-                    readError: readError, completion: completion
+                    readError: readError, onStoreProgress: onStoreProgress,
+                    completion: completion
                 )
             case .failure(let error):
+                onStoreProgress?(index + 1, stores.count, true, error.localizedDescription)
                 let storeError = readError.map { "\($0); \(error.localizedDescription)" }
                     ?? error.localizedDescription
                 self.loadOfflineRegions(
                     stores, index: index + 1, regions: regions,
-                    readError: storeError, completion: completion
+                    readError: storeError, onStoreProgress: onStoreProgress,
+                    completion: completion
                 )
             }
         }
@@ -1756,17 +1762,32 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     @objc(downloadOfflineRegionForRect:)
     func downloadOfflineRegionForRect(command: CDVInvokedUrlCommand) {
         rememberCommand(command)
-        sendOfflineProgress(phase: "started", completed: 0, required: 100)
+        sendOfflineProgress(phase: "started", completed: 0, required: 100, force: true)
         runForSession {
-            self.sendOfflineProgress(phase: "native-entered", completed: 0, required: 100)
+            self.sendOfflineProgress(phase: "native-entered", completed: 0, required: 100, force: true)
 
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendOfflineFailure(
+                    stage: "validation",
+                    message: "Map is not initialized.",
+                    command: command,
+                    reportProgress: true
+                )
                 return
             }
 
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
-            guard self.validInput(options, command) else { return }
+            guard self.validInput(options, command) else {
+                self.sendOfflineProgress(
+                    phase: "failed",
+                    completed: 0,
+                    required: 0,
+                    stage: "validation",
+                    message: "Offline rectangle input is invalid.",
+                    force: true
+                )
+                return
+            }
             let nativeX = self.doubleOption(options["x"], defaultValue: 0)
             let nativeY = self.doubleOption(options["y"], defaultValue: 0)
             let nativeWidth = self.doubleOption(options["width"], defaultValue: 1)
@@ -1774,7 +1795,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard [nativeX, nativeY, nativeWidth, nativeHeight].allSatisfy({
                 $0.isFinite && abs($0) <= 1000000
             }), nativeWidth > 0, nativeHeight > 0 else {
-                self.sendError("Invalid offline rectangle.", command); return
+                self.sendOfflineFailure(
+                    stage: "validation",
+                    message: "Invalid offline rectangle.",
+                    command: command,
+                    reportProgress: true
+                )
+                return
             }
             let scale = Double(UIScreen.main.scale)
             let x = nativeX / scale
@@ -1783,17 +1810,33 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let height = nativeHeight / scale
             guard let minZoom = MapboxSecurity.zoom(self.doubleOption(options["minZoom"], defaultValue: 10)),
                   let maxZoom = MapboxSecurity.zoom(self.doubleOption(options["maxZoom"], defaultValue: 16)), minZoom <= maxZoom else {
-                self.sendError("Offline zoom must be between 2 and 18 with minZoom <= maxZoom.", command); return
+                self.sendOfflineFailure(
+                    stage: "validation",
+                    message: "Offline zoom must be between 2 and 18 with minZoom <= maxZoom.",
+                    command: command,
+                    reportProgress: true
+                )
+                return
             }
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
             guard self.styleAllowed(styleUrl) else {
-                self.sendError("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.", command)
+                self.sendOfflineFailure(
+                    stage: "validation",
+                    message: "Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.",
+                    command: command,
+                    reportProgress: true
+                )
                 return
             }
             let regionId = options["regionId"] as? String ?? "offline-rect-\(Int(Date().timeIntervalSince1970 * 1000))"
 
             guard let styleURI = StyleURI(rawValue: styleUrl) else {
-                self.sendError("Invalid styleUrl.", command)
+                self.sendOfflineFailure(
+                    stage: "validation",
+                    message: "Invalid styleUrl.",
+                    command: command,
+                    reportProgress: true
+                )
                 return
             }
 
@@ -1810,6 +1853,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 bottomLeft,
                 topLeft
             ]])
+            self.sendOfflineProgress(
+                phase: "rect-validated",
+                completed: 1,
+                required: 1,
+                stage: "rectangle",
+                force: true
+            )
 
             self.startOfflineDownload(
                 regionId: regionId,
@@ -1821,7 +1871,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 styleURI: styleURI,
                 geometry: polygon.geometry,
                 wifiOnly: self.boolOption(options["wifiOnly"], defaultValue: false),
-                command: command
+                command: command,
+                detailedProgress: true
             )
         }
     }
@@ -1836,15 +1887,27 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         styleURI: StyleURI,
         geometry: Geometry?,
         wifiOnly: Bool,
-        command: CDVInvokedUrlCommand
+        command: CDVInvokedUrlCommand,
+        detailedProgress: Bool = false
     ) {
         guard !isOfflineDownloading else {
-            sendError("An offline region download is already in progress.", command)
+            sendOfflineFailure(
+                stage: "validation",
+                message: "An offline region download is already in progress.",
+                command: command,
+                reportProgress: detailedProgress
+            )
             return
         }
         guard radiusKm.isFinite, radiusKm >= 0, radiusKm <= maxOfflineRadiusKm,
               !regionId.isEmpty, regionId.utf8.count <= 256 else {
-            sendError("Invalid offline radius or region id.", command); return
+            sendOfflineFailure(
+                stage: "validation",
+                message: "Invalid offline radius or region id.",
+                command: command,
+                reportProgress: detailedProgress
+            )
+            return
         }
         let downloadGeneration = sessionGeneration
         // A cancelled download's late Mapbox callbacks are ignored by token.
@@ -1855,7 +1918,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let polygon = Polygon(center: center, radius: radiusKm * 1000, vertices: 64)
         let regionGeometry = geometry ?? polygon.geometry
         guard case .polygon(let regionPolygon) = regionGeometry else {
-            sendError("Offline geometry must be a polygon.", command); return
+            sendOfflineFailure(
+                stage: "validation",
+                message: "Offline geometry must be a polygon.",
+                command: command,
+                reportProgress: detailedProgress
+            )
+            return
         }
         let coordinates = regionPolygon.coordinates.flatMap { $0 }
         guard let south = coordinates.map({ $0.latitude }).min(),
@@ -1863,7 +1932,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
               let west = coordinates.map({ $0.longitude }).min(),
               let east = coordinates.map({ $0.longitude }).max(),
               MapboxSecurity.offlineBounds(south: south, west: west, north: north, east: east, zoom: Double(maxZoom)) else {
-            sendError("Offline region exceeds the geographic or 50000-tile budget.", command); return
+            sendOfflineFailure(
+                stage: "validation",
+                message: "Offline region exceeds the geographic or 50000-tile budget.",
+                command: command,
+                reportProgress: detailedProgress
+            )
+            return
         }
         let boundedRadiusKm = max(0, min(radiusKm, maxOfflineRadiusKm))
         let boundedMinZoom = max(minOfflineZoom, min(minZoom, maxOfflineZoom))
@@ -1876,22 +1951,93 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             stores = try offlineRegionStores()
         } catch {
             isOfflineDownloading = false
-            sendError(sanitizeError(contextMessage: "Failed to read offline regions.", error: error), command)
+            sendOfflineFailure(
+                stage: "region-scan",
+                message: sanitizeError(contextMessage: "Failed to read offline regions.", error: error),
+                command: command,
+                reportProgress: detailedProgress
+            )
             return
         }
-        loadOfflineRegions(stores) { stored, error in
+        if detailedProgress {
+            sendOfflineProgress(
+                phase: "region-scan-start",
+                completed: 0,
+                required: UInt64(stores.count),
+                stage: "region-scan",
+                force: true
+            )
+        }
+        var regionScanTimeout: DispatchWorkItem?
+        if detailedProgress {
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self = self,
+                      self.sessionGeneration == downloadGeneration,
+                      self.offlineDownloadToken == downloadToken,
+                      self.isOfflineDownloading else { return }
+                self.offlineDownloadToken &+= 1
+                self.isOfflineDownloading = false
+                self.sendOfflineFailure(
+                    stage: "region-scan",
+                    message: "Timed out while checking existing offline regions.",
+                    command: command,
+                    reportProgress: true
+                )
+            }
+            regionScanTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeout)
+        }
+        let storeProgress: ((Int, Int, Bool, String?) -> Void)?
+        if detailedProgress {
+            storeProgress = { index, total, finished, error in
+                self.runForDownload(downloadGeneration, downloadToken) {
+                    self.sendOfflineProgress(
+                        phase: "region-scan",
+                        completed: UInt64(finished ? index : index - 1),
+                        required: UInt64(total),
+                        stage: finished ? (error == nil ? "store-complete" : "store-error") : "store-start",
+                        message: error == nil ? nil : "A store could not be read; continuing with readable stores.",
+                        force: true
+                    )
+                }
+            }
+        } else {
+            storeProgress = nil
+        }
+        loadOfflineRegions(stores, onStoreProgress: storeProgress) { stored, error in
             self.runForDownload(downloadGeneration, downloadToken) {
+                regionScanTimeout?.cancel()
                 guard let stored = stored else {
                     self.isOfflineDownloading = false
-                    self.sendError(error ?? "Failed to read offline regions.", command)
+                    self.sendOfflineFailure(
+                        stage: "region-scan",
+                        message: error ?? "Failed to read offline regions.",
+                        command: command,
+                        reportProgress: detailedProgress
+                    )
                     return
                 }
                 if let error = error {
                     NSLog("MapboxPlugin: Offline-region limit check is partial; continuing with readable stores: \(error)")
                 }
+                if detailedProgress {
+                    self.sendOfflineProgress(
+                        phase: "region-scan-complete",
+                        completed: UInt64(stores.count),
+                        required: UInt64(stores.count),
+                        stage: "region-scan",
+                        message: error == nil ? nil : "Some stores could not be read; continuing with readable stores.",
+                        force: true
+                    )
+                }
                 if stored.count >= self.maxOfflineRegions && stored[regionId] == nil {
                     self.isOfflineDownloading = false
-                    self.sendError("Offline region limit reached: delete a region before downloading another (maximum \(self.maxOfflineRegions)).", command)
+                    self.sendOfflineFailure(
+                        stage: "region-scan",
+                        message: "Offline region limit reached: delete a region before downloading another (maximum \(self.maxOfflineRegions)).",
+                        command: command,
+                        reportProgress: detailedProgress
+                    )
                     return
                 }
                 self.beginOfflineDownload(
@@ -1907,7 +2053,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     // Final area (circle already built) so the result reports exactly what was downloaded.
                     geometry: regionGeometry,
                     wifiOnly: wifiOnly,
-                    command: command
+                    command: command,
+                    detailedProgress: detailedProgress
                 )
             }
         }
@@ -1925,7 +2072,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         styleURI: StyleURI,
         geometry: Geometry?,
         wifiOnly: Bool,
-        command: CDVInvokedUrlCommand
+        command: CDVInvokedUrlCommand,
+        detailedProgress: Bool
     ) {
         cancelCurrentDownload()
         let regionStore: TileStore
@@ -1944,10 +2092,24 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             activeOfflineDownloadStore = regionStore
         } catch {
             isOfflineDownloading = false
-            sendError(sanitizeError(contextMessage: "Failed to prepare isolated offline storage.", error: error), command)
+            sendOfflineFailure(
+                stage: "storage",
+                message: sanitizeError(contextMessage: "Failed to prepare isolated offline storage.", error: error),
+                command: command,
+                reportProgress: detailedProgress
+            )
             return
         }
-        sendOfflineProgress(phase: "style-start", completed: 0, required: 100)
+        if detailedProgress {
+            sendOfflineProgress(
+                phase: "storage-prepared",
+                completed: 1,
+                required: 1,
+                stage: "storage",
+                force: true
+            )
+        }
+        sendOfflineProgress(phase: "style-start", completed: 0, required: 100, force: detailedProgress)
 
         guard let stylePackOptions = StylePackLoadOptions(
             glyphsRasterizationMode: .ideographsRasterizedLocally,
@@ -1955,7 +2117,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             acceptExpired: false
         ) else {
             isOfflineDownloading = false
-            sendError("Failed to create style pack options.", command)
+            sendOfflineFailure(
+                stage: "style",
+                message: "Failed to create style pack options.",
+                command: command,
+                reportProgress: detailedProgress
+            )
             return
         }
 
@@ -1975,7 +2142,21 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.runForDownload(downloadGeneration, downloadToken) {
                 switch result {
                 case .success:
-                    self.sendOfflineProgress(phase: "tiles-start", completed: 0, required: 100)
+                    if detailedProgress {
+                        self.sendOfflineProgress(
+                            phase: "style-complete",
+                            completed: 1,
+                            required: 1,
+                            stage: "style",
+                            force: true
+                        )
+                    }
+                    self.sendOfflineProgress(
+                        phase: "tiles-start",
+                        completed: 0,
+                        required: 100,
+                        force: detailedProgress
+                    )
                     self.downloadOfflineTiles(
                         offlineManager: offlineManager,
                         downloadGeneration: downloadGeneration,
@@ -1990,11 +2171,17 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                         geometry: geometry,
                         wifiOnly: wifiOnly,
                         regionStore: regionStore,
-                        command: command
+                        command: command,
+                        detailedProgress: detailedProgress
                     )
                 case .failure(let error):
                     self.isOfflineDownloading = false
-                    self.sendError(self.sanitizeError(contextMessage: "Failed to download style pack.", error: error), command)
+                    self.sendOfflineFailure(
+                        stage: "style",
+                        message: self.sanitizeError(contextMessage: "Failed to download style pack.", error: error),
+                        command: command,
+                        reportProgress: detailedProgress
+                    )
                 }
             }
         }
@@ -2014,7 +2201,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         geometry: Geometry? = nil,
         wifiOnly: Bool = false,
         regionStore: TileStore,
-        command: CDVInvokedUrlCommand
+        command: CDVInvokedUrlCommand,
+        detailedProgress: Bool
     ) {
         guard downloadGeneration == sessionGeneration, downloadToken == offlineDownloadToken else { return }
         let descriptorOptions = TilesetDescriptorOptions(
@@ -2042,7 +2230,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             networkRestriction: wifiOnly ? .disallowExpensive : .none
         ) else {
             isOfflineDownloading = false
-            sendError("Failed to create tile region options.", command)
+            sendOfflineFailure(
+                stage: "tiles",
+                message: "Failed to create tile region options.",
+                command: command,
+                reportProgress: detailedProgress
+            )
             return
         }
 
@@ -2065,6 +2258,22 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 case .success(let region):
                     do {
                         try self.setOfflineRegionComplete(regionId, complete: true)
+                        if detailedProgress {
+                            self.sendOfflineProgress(
+                                phase: "tiles-complete",
+                                completed: 1,
+                                required: 1,
+                                stage: "tiles",
+                                force: true
+                            )
+                            self.sendOfflineProgress(
+                                phase: "completed",
+                                completed: 1,
+                                required: 1,
+                                stage: "complete",
+                                force: true
+                            )
+                        }
                         self.sendSuccess(self.offlineDownloadResult(
                             regionId: regionId,
                             latitude: latitude,
@@ -2077,10 +2286,20 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                             sizeBytes: region.completedResourceSize
                         ), command)
                     } catch {
-                        self.sendError(self.sanitizeError(contextMessage: "Failed to save offline region state.", error: error), command)
+                        self.sendOfflineFailure(
+                            stage: "complete",
+                            message: self.sanitizeError(contextMessage: "Failed to save offline region state.", error: error),
+                            command: command,
+                            reportProgress: detailedProgress
+                        )
                     }
                 case .failure(let error):
-                    self.sendError(self.sanitizeError(contextMessage: "Failed to download tile region.", error: error), command)
+                    self.sendOfflineFailure(
+                        stage: "tiles",
+                        message: self.sanitizeError(contextMessage: "Failed to download tile region.", error: error),
+                        command: command,
+                        reportProgress: detailedProgress
+                    )
                 }
             }
         }
@@ -2805,10 +3024,18 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     }
 
     /// completedBytes is -1 when unknown (start/setup phases).
-    private func sendOfflineProgress(phase: String, completed: UInt64, required: UInt64, completedBytes: Int64 = -1) {
+    private func sendOfflineProgress(
+        phase: String,
+        completed: UInt64,
+        required: UInt64,
+        completedBytes: Int64 = -1,
+        stage: String? = nil,
+        message: String? = nil,
+        force: Bool = false
+    ) {
         let percent = required > 0 ? Int(round((Double(completed) * 100.0) / Double(required))) : 0
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastKeepCallbackOfflineTs >= callbackRateLimit else { return }
+        guard force || now - lastKeepCallbackOfflineTs >= callbackRateLimit else { return }
         lastKeepCallbackOfflineTs = now
         var payload: [String: Any] = [
             "type": "offlineDownloadProgress",
@@ -2821,7 +3048,28 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             payload["completedBytes"] = NSNumber(value: completedBytes)
             payload["completedMB"] = (Double(completedBytes) / 1048576.0 * 10).rounded() / 10
         }
+        if let stage = stage { payload["stage"] = stage }
+        if let message = message { payload["message"] = message }
         sendKeepCallback(offlineDownloadProgressCallbackId, payload: payload)
+    }
+
+    private func sendOfflineFailure(
+        stage: String,
+        message: String,
+        command: CDVInvokedUrlCommand,
+        reportProgress: Bool
+    ) {
+        if reportProgress {
+            sendOfflineProgress(
+                phase: "failed",
+                completed: 0,
+                required: 0,
+                stage: stage,
+                message: message,
+                force: true
+            )
+        }
+        sendError(message, command)
     }
 
     private func installMapTapHandler(on mapView: MapView) {

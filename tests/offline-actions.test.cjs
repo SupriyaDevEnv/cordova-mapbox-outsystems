@@ -99,7 +99,22 @@ test('cancel ignores the old download and rejects it with the shared message', (
   assert.doesNotMatch(aChain, /runForGeneration\(downloadGeneration/);
   assert.doesNotMatch(iChain, /runForGeneration\(downloadGeneration\)/);
   assert.equal((aChain.match(/runForDownload\(downloadGeneration, downloadToken,/g) || []).length, 5);
-  assert.equal((iChain.match(/runForDownload\(downloadGeneration, downloadToken\)/g) || []).length, 5);
+  assert.equal((iChain.match(/runForDownload\(downloadGeneration, downloadToken\)/g) || []).length, 6);
+});
+
+test('iOS rectangle downloads report detailed stages and time out during the region scan', () => {
+  const iRect = between(ios, 'func downloadOfflineRegionForRect(command:', 'private func startOfflineDownload(');
+  const iDownload = between(ios, 'private func startOfflineDownload(', 'private func beginOfflineDownload(');
+  const iProgress = between(ios, 'private func sendOfflineProgress(', 'private func installMapTapHandler(');
+
+  assert.match(iRect, /phase: "rect-validated"/);
+  assert.match(iRect, /detailedProgress: true/);
+  assert.match(iDownload, /phase: "region-scan-start"/);
+  assert.match(iDownload, /phase: "region-scan-complete"/);
+  assert.match(iDownload, /asyncAfter\(deadline: \.now\(\) \+ 60/);
+  assert.match(iDownload, /Timed out while checking existing offline regions/);
+  assert.match(iProgress, /payload\["stage"\] = stage/);
+  assert.match(iProgress, /payload\["message"\] = message/);
 });
 
 test('estimates use the shared tile count and report the download limits', () => {
