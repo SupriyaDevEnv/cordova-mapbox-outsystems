@@ -4012,7 +4012,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
         if recognizer.state == .changed {
             let zoomDelta = log2(Double(recognizer.scale))
+            // Zoom around the point between the fingers so it stays under them.
             mapView.mapboxMap.setCamera(to: CameraOptions(
+                anchor: gestureAnchor(recognizer, in: mapView),
                 zoom: mapView.cameraState.zoom + zoomDelta
             ))
             recognizer.scale = 1
@@ -4031,11 +4033,20 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
         if recognizer.state == .changed {
             let deltaDegrees = Double(recognizer.rotation) * 180.0 / .pi
+            // Rotate around the point between the fingers, not the map centre.
             mapView.mapboxMap.setCamera(to: CameraOptions(
+                anchor: gestureAnchor(recognizer, in: mapView),
                 bearing: mapView.cameraState.bearing - deltaDegrees
             ))
             recognizer.rotation = 0
         }
+    }
+
+    /// The midpoint between the fingers in map coordinates, or nil (map centre)
+    /// when fewer than two fingers are down, so lifting one cannot jerk the map.
+    private func gestureAnchor(_ recognizer: UIGestureRecognizer, in mapView: MapView) -> CGPoint? {
+        guard recognizer.numberOfTouches >= 2 else { return nil }
+        return recognizer.location(in: mapView)
     }
 
     @objc private func handleMapOverlayTilt(_ recognizer: UIPanGestureRecognizer) {
