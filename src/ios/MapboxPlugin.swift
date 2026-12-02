@@ -71,6 +71,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     // Kept alive for the whole download: the tile region resolves its style descriptor through it.
     private var activeOfflineManager: OfflineManager?
     private var mapTouchOverlay: MapTouchOverlayView?
+    /// Two-finger vertical drag that tilts a behind-WebView map, as Mapbox does on Android.
+    private weak var mapTiltRecognizer: UIPanGestureRecognizer?
+    private var isMapTilting = false
+    /// Degrees of pitch per point of two-finger vertical drag. Raise or lower to tune the feel.
+    private let tiltDegreesPerPoint = 0.5
     private var annotations: PointAnnotationManager?
     private var markers: [String: PointAnnotation] = [:]
     private var markerStyles: [String: MarkerStyle] = [:]
@@ -3728,6 +3733,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             overlay.touchableRects.removeAll()
             overlay.coordinateView = nil
         }
+        isMapTilting = false
         if let saved = savedWebViewAppearance {
             if webView.backgroundColor == UIColor.clear { webView.backgroundColor = saved.1 }
             if let scrollView = (webView as? WKWebView)?.scrollView,
@@ -3951,6 +3957,14 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rotation.delegate = self
         overlay.addGestureRecognizer(rotation)
 
+        let tilt = UIPanGestureRecognizer(target: self, action: #selector(handleMapOverlayTilt(_:)))
+        tilt.minimumNumberOfTouches = 2
+        tilt.maximumNumberOfTouches = 2
+        tilt.delegate = self
+        overlay.addGestureRecognizer(tilt)
+        mapTiltRecognizer = tilt
+        isMapTilting = false
+
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleMapOverlayTap(_:)))
         tap.delegate = self
         overlay.addGestureRecognizer(tap)
@@ -3962,6 +3976,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     @objc private func handleMapOverlayPan(_ recognizer: UIPanGestureRecognizer) {
         pauseCameraFollowForGesture(recognizer)
         guard let mapView = mapView, let overlay = mapTouchOverlay else {
+            return
+        }
+
+        // The map moves with one finger only. A second finger (tilt, pinch,
+        // rotate) must not drag the map, and lifting it must not make it jump.
+        if isMapTilting || recognizer.numberOfTouches > 1 {
+            recognizer.setTranslation(.zero, in: overlay)
             return
         }
 
@@ -3984,6 +4005,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             return
         }
 
+        if isMapTilting {
+            recognizer.scale = 1
+            return
+        }
+
         if recognizer.state == .changed {
             let zoomDelta = log2(Double(recognizer.scale))
             mapView.mapboxMap.setCamera(to: CameraOptions(
@@ -3998,6 +4024,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             return
         }
 
+        if isMapTilting {
+            recognizer.rotation = 0
+            return
+        }
+
         if recognizer.state == .changed {
             let deltaDegrees = Double(recognizer.rotation) * 180.0 / .pi
             mapView.mapboxMap.setCamera(to: CameraOptions(
@@ -4007,10 +4038,57 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
     }
 
+    @objc private func handleMapOverlayTilt(_ recognizer: UIPanGestureRecognizer) {
+        guard let mapView = mapView, let overlay = mapTouchOverlay else {
+            isMapTilting = false
+            return
+        }
+
+        switch recognizer.state {
+        case .began:
+            isMapTilting = true
+            recognizer.setTranslation(.zero, in: overlay)
+        case .changed:
+            // Dragging up tilts toward the horizon, dragging down flattens the map,
+            // matching Android. The SDK clamps pitch to the camera bounds (max 85°).
+            let deltaY = Double(recognizer.translation(in: overlay).y)
+            let pitch = max(0, mapView.mapboxMap.cameraState.pitch - deltaY * tiltDegreesPerPoint)
+            mapView.mapboxMap.setCamera(to: CameraOptions(pitch: pitch))
+            recognizer.setTranslation(.zero, in: overlay)
+        default:
+            isMapTilting = false
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === mapTiltRecognizer,
+              let tilt = gestureRecognizer as? UIPanGestureRecognizer,
+              let view = tilt.view,
+              tilt.numberOfTouches == 2 else {
+            return true
+        }
+
+        // Tilt only when the two fingers sit side by side (the line between them
+        // is closer to horizontal than vertical) and move mostly up or down.
+        // Anything else is a pinch or rotation.
+        let first = tilt.location(ofTouch: 0, in: view)
+        let second = tilt.location(ofTouch: 1, in: view)
+        guard abs(first.y - second.y) < abs(first.x - second.x) else { return false }
+
+        let velocity = tilt.velocity(in: view)
+        return abs(velocity.y) > abs(velocity.x) * 2
+    }
+
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
+        // A tilt never runs together with pinch or rotation, so tilting does not
+        // also zoom or spin the map. Everything else may run together as before.
+        if gestureRecognizer === mapTiltRecognizer || otherGestureRecognizer === mapTiltRecognizer {
+            let other = gestureRecognizer === mapTiltRecognizer ? otherGestureRecognizer : gestureRecognizer
+            return !(other is UIPinchGestureRecognizer || other is UIRotationGestureRecognizer)
+        }
         return true
     }
 
