@@ -68,6 +68,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private var activeOfflineRegionStore: TileStore?
     private var activeOfflineRegionId: String?
     private var activeOfflineDownloadStore: TileStore?
+    // Kept alive for the whole download: the tile region resolves its style descriptor through it.
+    private var activeOfflineManager: OfflineManager?
     private var mapTouchOverlay: MapTouchOverlayView?
     private var annotations: PointAnnotationManager?
     private var markers: [String: PointAnnotation] = [:]
@@ -2090,6 +2092,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             MapboxMapsOptions.tileStore = previousTileStore
             MapboxMapsOptions.dataPath = previousDataPath
             activeOfflineDownloadStore = regionStore
+            activeOfflineManager = offlineManager
         } catch {
             isOfflineDownloading = false
             sendOfflineFailure(
@@ -2254,6 +2257,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         } completion: { result in
             self.runForDownload(downloadGeneration, downloadToken) {
                 self.isOfflineDownloading = false
+                self.activeOfflineManager = nil
+                self.activeTileRegionDownload = nil
                 switch result {
                 case .success(let region):
                     do {
@@ -3679,6 +3684,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         activeStylePackDownload = nil
         activeTileRegionDownload = nil
         activeOfflineDownloadStore = nil
+        activeOfflineManager = nil
     }
 
     func closeInternal() {
