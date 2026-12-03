@@ -4063,7 +4063,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             // Dragging up tilts toward the horizon, dragging down flattens the map,
             // matching Android. The SDK clamps pitch to the camera bounds (max 85°).
             let deltaY = Double(recognizer.translation(in: overlay).y)
-            let pitch = max(0, mapView.mapboxMap.cameraState.pitch - deltaY * tiltDegreesPerPoint)
+            let pitch = max(0, mapView.cameraState.pitch - deltaY * tiltDegreesPerPoint)
             mapView.mapboxMap.setCamera(to: CameraOptions(pitch: pitch))
             recognizer.setTranslation(.zero, in: overlay)
         default:
