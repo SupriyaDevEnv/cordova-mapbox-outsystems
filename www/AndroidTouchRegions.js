@@ -89,6 +89,17 @@ function alpha(color) {
   return /%$/.test(parts[3]) ? value / 100 : value;
 }
 
+function notNone(value) { return !!value && value !== 'none'; }
+
+// True when an ancestor becomes the containing block of position: fixed
+// descendants, so its overflow still clips them.
+function containsFixed(css) {
+  return notNone(css.transform) || notNone(css.perspective) || notNone(css.filter) ||
+    notNone(css.backdropFilter) || notNone(css.webkitBackdropFilter) ||
+    /\b(paint|layout|strict|content)\b/.test(css.contain || '') ||
+    /\b(transform|perspective|filter)\b/.test(css.willChange || '');
+}
+
 function scrollable(element, style) {
   return (SCROLLS.test(style.overflowX) && element.scrollWidth > element.clientWidth) ||
     (SCROLLS.test(style.overflowY) && element.scrollHeight > element.clientHeight);
@@ -146,14 +157,24 @@ module.exports = function start(win, send, options) {
     var top = Math.max(0, bounds.top);
     var right = Math.min(win.innerWidth, bounds.right);
     var bottom = Math.min(win.innerHeight, bounds.bottom);
+    // Inside a position: fixed element (or the element itself is fixed), the
+    // page's scrolling containers do not cut it off: it is placed against the
+    // screen. Only an ancestor that contains fixed descendants clips again.
+    // Without this, a popup or sheet inside a clipping OutSystems container
+    // lost its region (fully, when that container is empty or off screen).
+    var fixed = false;
     for (var ancestor = element; ancestor; ancestor = ancestor.parentElement) {
       var css = ancestor === element ? style : win.getComputedStyle(ancestor);
       if (css.display === 'none' || css.opacity === '0' || ancestor.hidden) return null;
       if (ancestor !== element) {
-        var clip = ancestor.getBoundingClientRect();
-        if (CLIPS.test(css.overflowX)) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
-        if (CLIPS.test(css.overflowY)) { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+        if (fixed && containsFixed(css)) fixed = false;
+        if (!fixed) {
+          var clip = ancestor.getBoundingClientRect();
+          if (CLIPS.test(css.overflowX)) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+          if (CLIPS.test(css.overflowY)) { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+        }
       }
+      if (css.position === 'fixed') fixed = true;
     }
     if (right <= left || bottom <= top) return null;
     var x = Math.floor(left * dpr);

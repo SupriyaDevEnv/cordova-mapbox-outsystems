@@ -93,6 +93,27 @@ test('ignores hidden ancestors and pointer-events:none; clips to scrolling ances
   controller.stop();
 });
 
+test('fixed popups and sheets are not clipped by scrolling containers they escape', async () => {
+  // An OutSystems content container that clips and has no height on a map screen.
+  const content = element(0, 0, 1000, 0, { overflowY: 'auto' });
+  const backdrop = element(0, 0, 1000, 800, { position: 'fixed', overflowY: 'auto' }, content);
+  const dialog = element(300, 300, 400, 200, {}, backdrop);
+  const button = element(320, 450, 100, 40, {}, dialog);
+  const h = host([dialog, button]);
+  const sent = [];
+  const controller = start(h.win, rects => sent.push(rects));
+  await controller.ready;
+  assert.deepEqual(sent[0], [{ x: 600, y: 600, width: 800, height: 400 }],
+    'the dialog keeps its full region and covers its button');
+
+  // A transformed ancestor contains fixed descendants, so its overflow still clips.
+  const transformed = element(0, 0, 1000, 100, { overflowY: 'hidden', transform: 'translateY(0px)' });
+  const sheet = element(0, 50, 1000, 200, { position: 'fixed' }, transformed);
+  h.doc.elements = [sheet]; h.win.emit('resize'); await h.frame();
+  assert.deepEqual(sent[1], [{ x: 0, y: 100, width: 2000, height: 100 }]);
+  controller.stop();
+});
+
 test('over 256 independent regions merges neighbours instead of dropping controls or freezing the map', async () => {
   const sources = Array.from({ length: 300 }, (_, index) => element((index % 30) * 30, Math.floor(index / 30) * 30, 2, 2));
   const h = host(sources);

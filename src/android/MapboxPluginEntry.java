@@ -324,6 +324,9 @@ private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 25.0f;
     private long lastKeepCallbackWaypointMs = 0L;
     private long lastKeepCallbackMarkerMs = 0L;
     private static final long CALLBACK_RATE_LIMIT_MS = 100L;
+    /** Tap area of a marker pin in dp, matching iOS (44x48 pt, bottom at the coordinate). */
+    private static final double MARKER_HIT_WIDTH_DP = 44.0;
+    private static final double MARKER_HIT_HEIGHT_DP = 48.0;
     private boolean boundaryVisible = true;
     private boolean isUserLocationEnabled = false;
     private boolean isUserTrackingEnabled = false;
@@ -4104,29 +4107,39 @@ gestures.addOnMoveListener(moveGestureListener);
             return false;
         }
 
+        if (mapView == null) {
+            return false;
+        }
+
+        // Hit-test on screen, like iOS: a tap counts only when it lands on the
+        // drawn pin (36x48 dp, bottom-anchored), widened to the same 44x48 area
+        // iOS uses. A fixed ground distance grew with zoom and swallowed map
+        // taps when zoomed in, and shrank to a few pixels when zoomed out.
+        float density = cordova.getActivity().getResources().getDisplayMetrics().density;
+        double halfWidth = MARKER_HIT_WIDTH_DP / 2.0 * density;
+        double height = MARKER_HIT_HEIGHT_DP * density;
+        ScreenCoordinate tap = mapView.getMapboxMap().pixelForCoordinate(point);
+
         String nearestId = "";
-        Point nearestPoint = null;
-        float nearestDistance = Float.MAX_VALUE;
-        float[] distance = new float[1];
+        double nearestDistance = Double.MAX_VALUE;
 
         for (Map.Entry<String, Point> entry : markerPointsByRecordId.entrySet()) {
-            Point markerPoint = entry.getValue();
-            Location.distanceBetween(
-                point.latitude(),
-                point.longitude(),
-                markerPoint.latitude(),
-                markerPoint.longitude(),
-                distance
-            );
+            ScreenCoordinate tip = mapView.getMapboxMap().pixelForCoordinate(entry.getValue());
+            double dx = tap.getX() - tip.getX();
+            double dy = tap.getY() - tip.getY();
+            if (Math.abs(dx) > halfWidth || dy < -height || dy > 0) {
+                continue;
+            }
 
-            if (distance[0] < nearestDistance) {
-                nearestDistance = distance[0];
+            // Overlapping pins: pick the one whose centre is closest to the tap.
+            double fromCentre = Math.hypot(dx, dy + height / 2.0);
+            if (fromCentre < nearestDistance) {
+                nearestDistance = fromCentre;
                 nearestId = entry.getKey();
-                nearestPoint = markerPoint;
             }
         }
 
-        if (nearestPoint == null || nearestDistance > 150.0f) {
+        if (nearestId.isEmpty()) {
             return false;
         }
 
