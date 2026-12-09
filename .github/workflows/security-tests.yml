@@ -7,8 +7,9 @@ permissions:
   contents: read
 jobs:
   security:
-    # macos-14 is no longer offered for this repository; match the iOS build job.
-    runs-on: macos-26
+    # macos-14 is no longer offered for this repository; macos-26 runners were not
+    # being acquired (capacity), so use macos-15 like the iOS build job.
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +81,7 @@ jobs:
           - platform: android
             runner: ubuntu-24.04
           - platform: ios
-            runner: macos-26
+            runner: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
