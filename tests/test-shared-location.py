@@ -22,7 +22,10 @@ assert 'fusedLocationCallback != subscription' in ensure
 assert '.removeLocationUpdates(subscription)' in ensure
 assert 'stopSharedLocationUpdates("Map closed; operation cancelled.")' in source
 assert 'removeLocationUpdates' not in method('    private void stopUserTracking(')
-assert ensure.index('completeMoveToCurrentLocation(new Location(location))') < ensure.index('if (!isUserTrackingEnabled')
+# Recentering completes from any fresh fix and never waits for camera/path tracking.
+loop = ensure[ensure.index('for (Location location : locationResult.getLocations())'):]
+assert 'completeMoveToCurrentLocation(new Location(location))' in loop
+assert 'isUserTrackingEnabled' not in loop
 print('Shared subscription integration checks passed', flush=True)
 
 host = '''

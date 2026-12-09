@@ -71,6 +71,7 @@ Begins recording GPS fixes and drawing the trail. Any earlier path data (recorde
 |---|---|---|---|
 | `lineColor`, `lineWidth`, `lineOpacity` | | | See [Line styling](#line-styling). |
 | `trackCamera` | `"true"` / `"false"` (or boolean) | `"true"` | Also turn on user tracking so the camera follows the user. **GPS only runs while this is on**, so `"false"` draws and records nothing on its own. Keep the default. |
+| `trackingProfile` | `"walking"` / `"cycling"` / `"driving"` | current (`"walking"`) | Thresholds for the GPS jitter filter; see [Which points are recorded](#which-points-are-recorded). Anything else rejects the call before recording starts. |
 
 ```javascript
 window.MapboxPlugin.startPathTracking({
@@ -84,9 +85,27 @@ window.MapboxPlugin.startPathTracking({
 
 Requires the map to be initialised and location permission to be granted (the plugin requests it for you).
 
-Points are collected from GPS updates of roughly one per second, at least 1 m apart. On iOS the coordinate is smoothed so the trail is not jittery.
+Points come from GPS updates of roughly one per second, filtered the same way on Android and iOS (see below). If tracking already has a recent good fix, the path starts at the user's current position, even if they are standing still.
 
 **Limit:** recording stops automatically at **20 000 points**. The data already recorded stays available to `stopPathTracking()`.
+
+### Which points are recorded
+
+Every fix passes through the same jitter filter as the user dot, so a phone lying still, even indoors with 10 to 50 m of GPS wobble, records nothing after its first point.
+
+- **Ignored:** fixes less accurate than 25 m (30 m when driving), older than 10 s, out of order, or implying an impossible jump.
+- **Held:** while the user is standing still, and for steps inside the fix's own accuracy circle (half of it when the device's Doppler speed confirms movement). Movement must be confirmed by about 3 consecutive fixes (2 when cycling or driving) before recording resumes.
+- **Recorded:** the raw position of each real step. With good GPS that is a point every 3 to 4 m when walking; with 8 m accuracy and no Doppler speed, about one every 9 m. The line therefore cuts corners slightly, by at most about one step.
+- **New segment:** after 15 s without a usable fix (20 s when driving), or when 3 agreeing fixes show the user really is somewhere else. A gap is drawn as a break, not a straight line, and adds nothing to `distance`.
+- **End point:** `pausePathTracking` and `stopPathTracking` add the user's last real position if it was not recorded yet.
+
+| Profile | Treated as a jump above | Ignored above | Smallest step |
+|---|---|---|---|
+| `walking` (default) | 8 m/s (29 km/h) | 25 m | 2 m |
+| `cycling` | 20 m/s (72 km/h) | 25 m | 3 m |
+| `driving` | 60 m/s (216 km/h) | 30 m | 5 m |
+
+Use `"driving"` for vehicles: with `"walking"`, travel above 29 km/h is treated as GPS jumps and recorded in short segments.
 
 ---
 

@@ -22,7 +22,12 @@ helpers = '\n'.join(method(base, signature) for signature in [
     'func resetRecenterAnimation()',
     'func runRecenterAnimation(',
     'func isTrackingLocationManager(',
-    'func pauseCameraFollowForGesture('
+    'func pauseCameraFollowForGesture(',
+    # The jitter filter drives the camera and the path (see test-location-filter-wiring.py
+    # for Android and the shared fixture for the filter itself).
+    'func handleFilteredLocation(',
+    'private func recordPathPoint(',
+    'private func startNewPathSegment(',
 ])
 # Verify both foreground and behind-WebView gesture paths use the tested handler.
 for name in ['panGestureRecognizer', 'pinchGestureRecognizer']:
@@ -34,8 +39,9 @@ assert 'isCameraFollowingUser = false' in method(base, 'private func stopUserTra
 assert 'self.resumeCameraFollowing()' in method(parity, 'func moveToCurrentLocation(command:')
 assert 'if self.isCameraFollowingUser' in method(parity, 'private func handleMoveToCurrentLocation(')
 recenter = method(parity, 'private func handleMoveToCurrentLocation(')
-assert 'self.runRecenterAnimation(to: CameraOptions(center: coordinate, zoom: zoom.map { CGFloat($0) }))' in recenter
-assert 'self.smoothedTrackingCoordinate = coordinate' in recenter
+# The recenter flight lands on the filtered dot, not beside it.
+assert 'let target = self.recenterTarget(for: coordinate)' in recenter
+assert 'self.runRecenterAnimation(to: CameraOptions(center: target, zoom: zoom.map { CGFloat($0) }))' in recenter
 assert '.setCamera(' not in recenter
 assert 'resetRecenterAnimation()' in method(base, 'func closeInternal()')
 assert 'guard !self.isRecenterAnimating else { return }' in method(
@@ -72,6 +78,7 @@ class UIGestureRecognizer {
     var state: State = .possible
 }
 enum MapboxSecurity { static let maxPoints = 20000 }
+struct PolylineAnnotation {}
 class Base {
     var isRecenterAnimating = false
     var recenterAnimationGeneration: UInt64 = 0
@@ -79,7 +86,19 @@ class Base {
     var isUserTrackingEnabled = true
     var headingLocationManager: CLLocationManager? = CLLocationManager()
     var mapView: MapView? = MapView()
-    var lastUserTrackingUpdate: Double = 0
+    var isUserLocationEnabled = true
+    let locationFilter = LocationJitterFilter()
+    var filteredDisplayCoordinate: CLLocationCoordinate2D?
+    var lastFilteredSpeed: Double = 0
+    var lastFixMoving = false
+    let trackingCameraAnimationDuration = 0.25
+    var nowMs: Int64 = 0
+    func locationNowMs() -> Int64 { nowMs }
+    var puckUpdates = 0
+    func publishFilteredPuck(_ coordinate: CLLocationCoordinate2D) { puckUpdates += 1 }
+    var pathSegments: [[CLLocationCoordinate2D]] = []
+    var pathAnnotations: [PolylineAnnotation] = []
+    var currentSegmentAnnotation: PolylineAnnotation?
     var isPathTrackingActive = true
     var isPathTrackingPaused = false
     var pathPoints: [CLLocationCoordinate2D] = []
@@ -97,12 +116,6 @@ subclass = '''
 class Parity: Base {
     var moveLocationManager: CLLocationManager?
     var accuracyLocationManager: CLLocationManager?
-    var lastTrackingLocationUpdate: Double = 0
-    let trackingCameraInterval = 0.4
-    let locationSmoothingFactor = 0.35
-    let trackingCameraAnimationDuration = 0.25
-    var smoothedTrackingCoordinate: CLLocationCoordinate2D?
-    var parityPathTrackingActive = true
     var accuracyUpdates = 0
     func handleMoveToCurrentLocation(_ location: CLLocation, manager: CLLocationManager) {}
     func sendLocationAccuracyUpdate(_ location: CLLocation) { accuracyUpdates += 1 }
@@ -112,31 +125,56 @@ checks = '''
 let plugin = Parity()
 let manager = plugin.headingLocationManager!
 let gesture = UIGestureRecognizer()
+// Walking north at 1.4 m/s with good GPS, one fix per second, 4 m apart.
+var clock: Int64 = 1_700_000_000_000
+var step = 0.0
+var updates = 0
 func update() {
-    plugin.lastTrackingLocationUpdate = 0
-    plugin.lastUserTrackingUpdate = 0
-    plugin.locationManager(manager, didUpdateLocations: [CLLocation(latitude: 10, longitude: 20)])
+    clock += 1000
+    step += 1
+    updates += 1
+    plugin.nowMs = clock
+    let coordinate = CLLocationCoordinate2D(latitude: 10 + step * 4 / 111_320, longitude: 20)
+    let fix = CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                         course: 0, speed: 1.4, timestamp: Date(timeIntervalSince1970: Double(clock) / 1000))
+    plugin.locationManager(manager, didUpdateLocations: [fix])
 }
 plugin.resumeCameraFollowing()
 update(); plugin.drain()
 precondition(plugin.mapView!.camera.moves > 0)
-precondition(plugin.pathPoints.count == 1)
+precondition(plugin.pathPoints.count == 1, "The first good fix starts the path")
+precondition(plugin.puckUpdates == 1)
+// Movement must be confirmed before the dot leaves its first position.
+update(); update(); plugin.drain()
+precondition(plugin.pathPoints.count == 1, "Unconfirmed movement is held")
+update(); plugin.drain()
+precondition(plugin.pathPoints.count == 2, "Confirmed walking is recorded")
 
-// A gesture can start after a fix has queued both base and parity camera work.
+// The same position again (sitting still) records nothing and keeps the dot.
+let puckBeforeRepeat = plugin.puckUpdates
+let samePlace = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 10 + step * 4 / 111_320, longitude: 20),
+                           altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: 0, speed: 0,
+                           timestamp: Date(timeIntervalSince1970: Double(clock + 500) / 1000))
+plugin.nowMs = clock + 500
+plugin.locationManager(manager, didUpdateLocations: [samePlace]); updates += 1
+plugin.drain()
+precondition(plugin.pathPoints.count == 2 && plugin.puckUpdates == puckBeforeRepeat, "Still fixes are not movement")
+
+// A gesture can start after a fix has queued both camera and path work.
 update()
 gesture.state = .began
 plugin.pauseCameraFollowForGesture(gesture)
 let beforePause = plugin.mapView!.camera.moves
 plugin.drain()
 precondition(plugin.mapView!.camera.moves == beforePause, "Queued updates must respect manual pan")
-precondition(plugin.pathPoints.count == 2, "Queued path point is still recorded")
+precondition(plugin.pathPoints.count == 3, "Queued path point is still recorded")
 precondition(plugin.mapView!.camera.cancellations == 1)
 precondition(plugin.isUserTrackingEnabled)
 
 update(); plugin.drain()
 precondition(plugin.mapView!.camera.moves == beforePause)
-precondition(plugin.pathPoints.count == 3, "Recording continues during free exploration")
-precondition(plugin.accuracyUpdates == 3, "Accuracy updates continue during free exploration")
+precondition(plugin.pathPoints.count == 4, "Recording continues during free exploration")
+precondition(plugin.accuracyUpdates == updates, "Accuracy updates continue during free exploration")
 gesture.state = .ended
 plugin.pauseCameraFollowForGesture(gesture)
 precondition(!plugin.isCameraFollowingUser, "Lifting the finger does not resume following")
@@ -201,6 +239,6 @@ with tempfile.TemporaryDirectory() as temp:
     swift.write_text(host + helpers + '\n' + method(base, callback) + subclass +
                      'override ' + method(parity, callback) + checks)
     binary = directory / 'follow-tests'
-    subprocess.run(['swiftc', str(swift), '-o', str(binary)], check=True)
+    subprocess.run(['swiftc', 'src/ios/LocationJitterFilter.swift', str(swift), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 

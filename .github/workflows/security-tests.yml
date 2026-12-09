@@ -39,6 +39,17 @@ jobs:
         run: |
           swiftc src/ios/MapboxSecurity.swift tests/security-main.swift -o "$RUNNER_TEMP/security-tests"
           "$RUNNER_TEMP/security-tests"
+      - name: Run the Android GPS jitter filter against the shared location scenarios
+        run: |
+          mkdir -p "$RUNNER_TEMP/location-filter-java"
+          javac -d "$RUNNER_TEMP/location-filter-java" src/android/LocationJitterFilter.java tests/LocationJitterFilterTest.java
+          java -cp "$RUNNER_TEMP/location-filter-java" com.outsystems.mapbox.LocationJitterFilterTest
+      - name: Run the iOS GPS jitter filter against the same scenarios
+        run: |
+          swiftc src/ios/LocationJitterFilter.swift tests/location-filter-main.swift -o "$RUNNER_TEMP/location-filter-tests"
+          "$RUNNER_TEMP/location-filter-tests"
+      - name: Regress Android GPS filter wiring (dot, path segments, profiles)
+        run: python3 tests/test-location-filter-wiring.py
       - name: Regress empty-path native crash
         run: python3 tests/test-empty-path.py
       - name: Regress stale session callbacks on both platforms

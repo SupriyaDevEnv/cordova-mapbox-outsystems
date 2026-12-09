@@ -24,6 +24,9 @@ class TestPlugin {
     var currentSegment: [CLLocationCoordinate2D] = []
     var pathAnnotations: [Any] = []
     var currentSegmentAnnotation: Any? = nil
+    var isUserTrackingEnabled = false
+    var finishPoints = 0
+    func appendPathFinishPoint() { finishPoints += 1 }
     var result: [String: Any] = [:]
     func runForSession(_ work: () -> Void) { work() }
     func sendError(_ error: String, _ command: CDVInvokedUrlCommand) { fatalError(error) }
@@ -60,6 +63,18 @@ do {
     let duration = plugin.result["duration"] as! Double
     precondition(duration > 59000 && duration < 62000)
     precondition(plugin.result["segmentCount"] as! Int == 2)
+    precondition(plugin.finishPoints == 0, "No live fix to finish on without tracking")
+}
+do {
+    // While tracking, stop first adds the user's real end point (see LocationJitterFilter).
+    let plugin = TestPlugin()
+    plugin.isUserTrackingEnabled = true
+    plugin.stopPathTracking(command: CDVInvokedUrlCommand())
+    precondition(plugin.finishPoints == 1)
+    plugin.isPathTrackingActive = true
+    plugin.isPathTrackingPaused = true
+    plugin.stopPathTracking(command: CDVInvokedUrlCommand())
+    precondition(plugin.finishPoints == 1, "A paused recording already ended at its pause")
 }
 print("Actual iOS stopPathTracking: zero, one, two points and a pause gap passed")
 '''

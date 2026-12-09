@@ -12,16 +12,15 @@ class MapboxPluginParity: MapboxPlugin {
     private let mapboxSdkVersion = "11.30.0"
     private let maxLocationAge: TimeInterval = 30
     private let locationAccuracyCallbackInterval: TimeInterval = 0.5
-    private let trackingCameraInterval: TimeInterval = 0.4
-    private let locationSmoothingFactor: Double = 0.35
-    private let trackingCameraAnimationDuration: TimeInterval = 0.25
+    /// How often the "lost" GPS status is checked while no fixes arrive.
+    private let gpsStatusCheckInterval: TimeInterval = 5
 
     private var locationAccuracyCallbackId: String?
     private var accuracyLocationManager: CLLocationManager?
     private var lastLocationAccuracyUpdate: TimeInterval = 0
-    private var lastTrackingLocationUpdate: TimeInterval = 0
-    private var smoothedTrackingCoordinate: CLLocationCoordinate2D?
-    private var parityPathTrackingActive = false
+    private var lastReportedGpsStatus: String?
+    private var lastRawLocation: CLLocation?
+    private var gpsStatusCheckGeneration: UInt64 = 0
 
     private var moveLocationManager: CLLocationManager?
     private var moveLocationCallbackId: String?
@@ -53,6 +52,8 @@ class MapboxPluginParity: MapboxPlugin {
         rememberCommand(command)
         locationAccuracyCallbackId = command.callbackId
         lastLocationAccuracyUpdate = 0
+        lastReportedGpsStatus = nil
+        scheduleGpsStatusCheck()
 
         let result: CDVPluginResult! = CDVPluginResult(status: CDVCommandStatus_NO_RESULT)
         result?.setKeepCallbackAs(true)
@@ -95,34 +96,6 @@ class MapboxPluginParity: MapboxPlugin {
                 command: command
             )
         }
-    }
-
-    @objc(setUserTrackingEnabled:)
-    override func setUserTrackingEnabled(command: CDVInvokedUrlCommand) {
-        rememberCommand(command)
-        let options = command.argument(at: 0) as? [String: Any] ?? [:]
-        let enabled = options["enabled"] as? Bool ?? true
-        resetTrackingSmoothing()
-        if !enabled {
-            parityPathTrackingActive = false
-        }
-        super.setUserTrackingEnabled(command: command)
-    }
-
-    @objc(startPathTracking:)
-    override func startPathTracking(command: CDVInvokedUrlCommand) {
-        rememberCommand(command)
-        parityPathTrackingActive = true
-        resetTrackingSmoothing()
-        super.startPathTracking(command: command)
-    }
-
-    @objc(stopPathTracking:)
-    override func stopPathTracking(command: CDVInvokedUrlCommand) {
-        rememberCommand(command)
-        super.stopPathTracking(command: command)
-        parityPathTrackingActive = false
-        resetTrackingSmoothing()
     }
 
     @objc(moveToCurrentLocation:)
@@ -530,79 +503,25 @@ class MapboxPluginParity: MapboxPlugin {
             return
         }
 
+        // Every manager feeds the one jitter filter behind the dot, camera and path. The
+        // tracking manager does so in the base class; a fix seen twice is ignored by time.
+        if manager === moveLocationManager || manager === accuracyLocationManager {
+            for fix in locations {
+                handleFilteredLocation(fix)
+            }
+        } else {
+            super.locationManager(manager, didUpdateLocations: locations)
+        }
+
         if manager === moveLocationManager {
             handleMoveToCurrentLocation(location, manager: manager)
             return
         }
 
-        if manager === accuracyLocationManager {
-            sendLocationAccuracyUpdate(location)
-            return
-        }
-
-        guard isTrackingLocationManager(manager) else { return }
-
         // Accuracy updates are independent from camera throttling so the UI can
         // receive fresh GPS quality information even while camera updates are gated.
-        sendLocationAccuracyUpdate(location)
-
-        let rawCoordinate = location.coordinate
-        guard rawCoordinate.latitude.isFinite,
-              rawCoordinate.longitude.isFinite,
-              rawCoordinate.latitude >= -90,
-              rawCoordinate.latitude <= 90,
-              rawCoordinate.longitude >= -180,
-              rawCoordinate.longitude <= 180 else {
-            return
-        }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastTrackingLocationUpdate >= trackingCameraInterval else {
-            return
-        }
-        lastTrackingLocationUpdate = now
-
-        let cameraCoordinate: CLLocationCoordinate2D
-        if let previous = smoothedTrackingCoordinate {
-            cameraCoordinate = CLLocationCoordinate2D(
-                latitude: previous.latitude
-                    + (rawCoordinate.latitude - previous.latitude) * locationSmoothingFactor,
-                longitude: previous.longitude
-                    + (rawCoordinate.longitude - previous.longitude) * locationSmoothingFactor
-            )
-        } else {
-            // Accept the first valid fix immediately. iOS has no 25 m gate here,
-            // so the camera does not wait for a high-accuracy cold-start fix.
-            cameraCoordinate = rawCoordinate
-        }
-        smoothedTrackingCoordinate = cameraCoordinate
-
-        if parityPathTrackingActive {
-            // Preserve the inherited path recorder, but feed it the same smoothed
-            // coordinate used by the camera so path tracking does not reintroduce
-            // raw GPS jitter.
-            let smoothedLocation = CLLocation(
-                coordinate: cameraCoordinate,
-                altitude: location.altitude,
-                horizontalAccuracy: location.horizontalAccuracy,
-                verticalAccuracy: location.verticalAccuracy,
-                course: location.course,
-                speed: location.speed,
-                timestamp: location.timestamp
-            )
-            super.locationManager(manager, didUpdateLocations: [smoothedLocation])
-        }
-
-        runForSession {
-            guard self.isTrackingLocationManager(manager), self.isCameraFollowingUser,
-                  !self.isRecenterAnimating else { return }
-            guard let mapView = self.mapView else {
-                return
-            }
-            mapView.camera.ease(
-                to: CameraOptions(center: cameraCoordinate),
-                duration: self.trackingCameraAnimationDuration
-            )
+        if manager === accuracyLocationManager || isTrackingLocationManager(manager) {
+            sendLocationAccuracyUpdate(location)
         }
     }
 
@@ -622,8 +541,6 @@ class MapboxPluginParity: MapboxPlugin {
     override func closeInternal() {
         stopAccuracyMonitoring()
         stopMoveLocationUpdates()
-        parityPathTrackingActive = false
-        resetTrackingSmoothing()
         super.closeInternal()
     }
 
@@ -634,11 +551,6 @@ class MapboxPluginParity: MapboxPlugin {
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = kCLDistanceFilterNone
         accuracyLocationManager = manager
-    }
-
-    private func resetTrackingSmoothing() {
-        lastTrackingLocationUpdate = 0
-        smoothedTrackingCoordinate = nil
     }
 
     private func handleMoveToCurrentLocation(_ location: CLLocation, manager: CLLocationManager) {
@@ -674,17 +586,19 @@ class MapboxPluginParity: MapboxPlugin {
                 return
             }
 
+            // Center where the dot is, so the map does not land beside it. Before the filter
+            // trusts a position (or after GPS is lost) use the fresh fix itself.
+            let target = self.recenterTarget(for: coordinate)
             if self.isCameraFollowingUser {
-                self.smoothedTrackingCoordinate = coordinate
-                self.runRecenterAnimation(to: CameraOptions(center: coordinate, zoom: zoom.map { CGFloat($0) }))
+                self.runRecenterAnimation(to: CameraOptions(center: target, zoom: zoom.map { CGFloat($0) }))
             }
 
             let accuracy = location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : -1
             let result = CDVPluginResult(
                 status: CDVCommandStatus_OK,
                 messageAs: [
-                    "latitude": coordinate.latitude,
-                    "longitude": coordinate.longitude,
+                    "latitude": target.latitude,
+                    "longitude": target.longitude,
                     "accuracy": accuracy,
                     "accuracyLabel": self.accuracyLabel(for: accuracy)
                 ]
@@ -694,29 +608,83 @@ class MapboxPluginParity: MapboxPlugin {
         }
     }
 
+    private func recenterTarget(for coordinate: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        guard let dot = filteredDisplayCoordinate, locationFilter.hasGoodFix,
+              locationFilter.gpsStatus(nowMs: locationNowMs()) != LocationJitterFilter.statusLost else {
+            return coordinate
+        }
+        return dot
+    }
+
+    /// Reports accuracy, the filtered position and speed, and the GPS status. latitude and
+    /// longitude are the filtered position the dot shows (raw* holds the fix itself), and
+    /// speed comes from the device's Doppler reading: never compute speed from positions.
+    /// Throttled to one update per interval, except that a GPS status change is sent at once.
     private func sendLocationAccuracyUpdate(_ location: CLLocation) {
         guard let callbackId = locationAccuracyCallbackId,
               location.horizontalAccuracy >= 0 else {
             return
         }
 
+        lastRawLocation = location
+        let status = locationFilter.gpsStatus(nowMs: locationNowMs())
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastLocationAccuracyUpdate >= locationAccuracyCallbackInterval else {
+        guard status != lastReportedGpsStatus
+                || now - lastLocationAccuracyUpdate >= locationAccuracyCallbackInterval else {
             return
         }
         lastLocationAccuracyUpdate = now
+        lastReportedGpsStatus = status
+        sendLocationPayload(location, status: status, callbackId: callbackId)
+    }
 
+    private func sendLocationPayload(_ location: CLLocation, status: String, callbackId: String) {
+        let dot = locationFilter.hasGoodFix ? filteredDisplayCoordinate : nil
+        let speedAccuracy = location.speedAccuracy >= 0 ? (location.speedAccuracy * 100).rounded() / 100 : -1
         let payload: [String: Any] = [
             "type": "locationAccuracy",
             "accuracy": Int(location.horizontalAccuracy.rounded()),
-            "latitude": location.coordinate.latitude,
-            "longitude": location.coordinate.longitude,
+            "latitude": dot?.latitude ?? location.coordinate.latitude,
+            "longitude": dot?.longitude ?? location.coordinate.longitude,
+            "rawLatitude": location.coordinate.latitude,
+            "rawLongitude": location.coordinate.longitude,
+            "filtered": dot != nil,
+            "speed": (lastFilteredSpeed * 100).rounded() / 100,
+            "speedAccuracy": speedAccuracy,
+            "moving": lastFixMoving,
+            "gpsStatus": status,
+            "approximate": isApproximateLocationOnly(),
+            "trackingProfile": locationFilter.profile.name,
             "timestamp": Int(Date().timeIntervalSince1970 * 1000)
         ]
 
         let result: CDVPluginResult! = CDVPluginResult(status: CDVCommandStatus_OK, messageAs: payload)
         result?.setKeepCallbackAs(true)
         commandDelegate.send(result, callbackId: callbackId)
+    }
+
+    /// The user turned off "Precise Location": positions are blurred by design.
+    private func isApproximateLocationOnly() -> Bool {
+        // Payloads are only sent while the accuracy callback (and its manager) exists.
+        guard let manager = accuracyLocationManager ?? moveLocationManager else { return false }
+        return manager.accuracyAuthorization == .reducedAccuracy
+    }
+
+    /// Fixes stop arriving when GPS is lost, so the "lost" status is checked on a timer.
+    private func scheduleGpsStatusCheck() {
+        gpsStatusCheckGeneration &+= 1
+        let generation = gpsStatusCheckGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + gpsStatusCheckInterval) { [weak self] in
+            guard let self = self, self.gpsStatusCheckGeneration == generation,
+                  let callbackId = self.locationAccuracyCallbackId else { return }
+            let status = self.locationFilter.gpsStatus(nowMs: self.locationNowMs())
+            if let previous = self.lastReportedGpsStatus, previous != status, let location = self.lastRawLocation {
+                self.lastReportedGpsStatus = status
+                self.lastLocationAccuracyUpdate = ProcessInfo.processInfo.systemUptime
+                self.sendLocationPayload(location, status: status, callbackId: callbackId)
+            }
+            self.scheduleGpsStatusCheck()
+        }
     }
 
     private func sendAccuracyResult(
@@ -757,6 +725,9 @@ class MapboxPluginParity: MapboxPlugin {
         accuracyLocationManager = nil
         locationAccuracyCallbackId = nil
         lastLocationAccuracyUpdate = 0
+        lastReportedGpsStatus = nil
+        lastRawLocation = nil
+        gpsStatusCheckGeneration &+= 1
     }
 
     private func stopMoveLocationUpdates() {

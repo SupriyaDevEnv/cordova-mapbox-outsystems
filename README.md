@@ -245,6 +245,22 @@ Map viewport, resize, touch-region, and offline-selection rectangles use WebView
 
 Registering `onLocationAccuracyChanged` requests location permission when needed and starts an independent accuracy monitor on both platforms. The monitor stops when the map plugin closes; user tracking and path tracking may be enabled or disabled independently.
 
+Each `onLocationAccuracyChanged` event has these fields (at most two per second; a `gpsStatus` change is sent at once):
+
+| Field | Meaning |
+|---|---|
+| `accuracy` | Accuracy of the latest fix, in metres. |
+| `latitude`, `longitude` | The filtered position the dot shows; the raw fix until the first good one (`filtered: false`). |
+| `rawLatitude`, `rawLongitude` | The fix exactly as the device reported it. |
+| `filtered` | `true` once the position comes from the jitter filter. |
+| `speed` | Metres per second from the device's Doppler reading; `0` while the user is held still or below 0.5 m/s. Show this instead of computing speed from positions, which turns GPS jitter into false speed. |
+| `speedAccuracy` | Accuracy of the device's speed in m/s, or `-1` when unknown. |
+| `moving` | Whether the filter currently considers the user moving. |
+| `gpsStatus` | `"waiting"` (no fix yet), `"good"` (15 m or better), `"poor"` (worse or ignored fixes) or `"lost"` (no fix for 15 s). |
+| `approximate` | `true` when the user granted only approximate location (Android) or turned off Precise Location (iOS): positions are blurred by design, so ask for precise location. |
+| `trackingProfile` | The active profile. |
+| `timestamp` | When the event was sent, in ms since 1970. |
+
 For behind-WebView maps, keep the WebView/page background transparent. Android and iOS now discover overlay touch regions automatically. See Touch Routing below.
 
 ### Navigation cancellation and location requests
@@ -363,6 +379,8 @@ window.MapboxPlugin.enableUserLocation()
 
 This is different from tracking. The user can still drag the map away after this call.
 
+The camera lands on the dot, which shows the filtered position; before the first good fix, or after GPS is lost, it lands on the fresh fix itself. The returned `latitude`/`longitude` are the same point the camera moved to.
+
 ## Current Location Accuracy
 
 `getCurrentLocationAccuracy()` returns the latest valid location accuracy:
@@ -413,6 +431,22 @@ window.MapboxPlugin.setUserTrackingEnabled({
   .then($resolve)
   .catch($reject);
 ```
+
+### GPS jitter filtering
+
+A phone that is lying still, especially indoors, reports positions that wander by 10 to 50 m. Read naively, those wobbles look like movement at walking or even driving speed. On both platforms every fix now passes through one filter before it reaches the user dot, the camera, the recorded path or JavaScript:
+
+- Fixes less accurate than 25 m, older than 10 s, out of order, or implying an impossible jump are ignored. Before the first good fix, the dot shows a rough position and moves only when a better one arrives.
+- The dot stays still until movement is confirmed: about 3 consecutive fixes showing either a Doppler speed or a step beyond the fix's own accuracy circle. It is held again after 4 fixes without movement.
+- After 15 s without a usable fix, or once 3 agreeing fixes show the user really is somewhere else, the path starts a new segment instead of drawing a straight line through buildings.
+
+Choose the thresholds with `trackingProfile`: `"walking"` (default, up to about 29 km/h), `"cycling"` (up to 72 km/h) or `"driving"` (up to 216 km/h). Use `"driving"` for vehicles: with `"walking"`, fast travel is treated as GPS jumps and recorded in short segments. Anything else rejects the call.
+
+```javascript
+window.MapboxPlugin.setUserTrackingEnabled({ enabled: true, trackingProfile: "driving" });
+```
+
+The profile also applies to `startPathTracking`, stays until changed and resets to walking when the map closes. To see each decision: on Android run `adb shell setprop log.tag.MapboxLocation DEBUG` and filter logcat by `MapboxLocation`; on iOS, debug builds log lines starting with `MapboxLocation`.
 
 ## Boundary Overlays
 
@@ -487,7 +521,8 @@ window.MapboxPlugin.startPathTracking({
   lineColor: "#FF0000",    // optional, default "#FF0000"
   lineWidth: 3.0,          // optional, default 3.0
   lineOpacity: 0.8,        // optional, default 1.0
-  trackCamera: "true"      // optional, default "true" — also enable camera following
+  trackCamera: "true",     // optional, default "true" — also enable camera following
+  trackingProfile: "walking" // optional: "walking" (default), "cycling" or "driving"
 })
   .then($resolve)
   .catch($reject);

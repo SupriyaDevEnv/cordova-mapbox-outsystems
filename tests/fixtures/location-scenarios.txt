@@ -1,0 +1,427 @@
+# Location jitter filter scenarios, shared by Android and iOS tests.
+# Every expected result was reviewed by hand. To add a case, write "=> ?" (or "finish ?",
+# "records ?") and run the Java test with --print to see what the filter does, check it,
+# then paste it in. Both LocationJitterFilterTest.java and location-filter-main.swift run this file.
+#
+# scenario <name> <profile>
+# fix <seconds> <metres north> <metres east> <accuracy|nan> <speed|-> <speedAccuracy|-> [now=<seconds>] => <decision> [record] [segment] [display|nodisplay] [speed=<m/s>]
+#   record / segment must be present exactly when the filter records the point / starts a segment.
+# status <now seconds> <waiting|good|poor|lost>
+# finish <none|record>        what the filter returns when the path stops
+# records <n> / segments <n>  totals for the scenario
+# end
+
+scenario stationary-indoor-jitter walking
+fix 0 0.00 0.00 12 0 0.5 => accepted-first record segment display
+fix 1 -2.98 -10.01 16 0.1 0.8 => held-stationary nodisplay speed=0
+fix 2 -8.14 -9.63 20 0.2 0.8 => held-stationary nodisplay speed=0
+fix 3 9.19 1.43 16 - - => held-stationary nodisplay speed=0
+fix 4 1.29 3.37 22 - - => held-stationary nodisplay speed=0
+fix 5 1.30 2.85 14 0.1 0.8 => held-stationary nodisplay speed=0
+fix 6 -1.86 11.60 22 0.2 0.8 => held-stationary nodisplay speed=0
+fix 7 -0.04 6.68 18 0 0.8 => held-stationary nodisplay speed=0
+fix 8 -3.55 -3.55 14 0.1 0.8 => held-stationary nodisplay speed=0
+fix 9 7.33 6.20 20 - - => held-stationary nodisplay speed=0
+fix 10 4.37 1.02 14 0.2 0.8 => held-stationary nodisplay speed=0
+fix 11 -9.46 -0.13 14 0.2 0.8 => held-stationary nodisplay speed=0
+fix 12 -1.90 2.97 22 - - => held-stationary nodisplay speed=0
+fix 13 6.89 3.89 16 0.2 0.8 => held-stationary nodisplay speed=0
+fix 14 6.98 -8.10 18 - - => held-stationary nodisplay speed=0
+fix 15 -2.61 -1.74 22 0 0.8 => held-stationary nodisplay speed=0
+fix 16 10.45 -12.23 22 - - => held-stationary nodisplay speed=0
+fix 17 -2.72 2.40 22 - - => held-stationary nodisplay speed=0
+fix 18 -2.46 3.48 14 0.1 0.8 => held-stationary nodisplay speed=0
+fix 19 0.05 -3.54 14 0.2 0.8 => held-stationary nodisplay speed=0
+fix 20 -3.36 -0.50 20 0.1 0.8 => held-stationary nodisplay speed=0
+fix 21 -4.92 9.06 22 0 0.8 => held-stationary nodisplay speed=0
+fix 22 14.00 0.00 10 - - => held-stationary nodisplay speed=0
+fix 23 6.89 6.50 12 - - => held-stationary nodisplay speed=0
+fix 24 -2.55 0.66 14 - - => held-stationary nodisplay speed=0
+fix 25 -4.35 -6.61 22 0.1 0.8 => held-stationary nodisplay speed=0
+fix 26 0.18 0.94 14 0.1 0.8 => held-stationary nodisplay speed=0
+fix 27 -3.68 3.73 12 0.1 0.8 => held-stationary nodisplay speed=0
+fix 28 6.78 -3.01 18 - - => held-stationary nodisplay speed=0
+fix 29 2.00 -5.77 12 0.2 0.8 => held-stationary nodisplay speed=0
+fix 30 3.59 -6.91 22 0 0.8 => held-stationary nodisplay speed=0
+fix 31 -6.22 2.16 12 0.2 0.8 => held-stationary nodisplay speed=0
+fix 32 1.03 -8.70 20 0.1 0.8 => held-stationary nodisplay speed=0
+fix 33 10.30 4.16 16 - - => held-stationary nodisplay speed=0
+fix 34 0.90 0.94 14 0.2 0.8 => held-stationary nodisplay speed=0
+fix 35 2.13 3.89 20 0.2 0.8 => held-stationary nodisplay speed=0
+fix 36 4.64 17.76 22 - - => held-stationary nodisplay speed=0
+fix 37 -6.79 -2.95 20 0.1 0.8 => held-stationary nodisplay speed=0
+fix 38 1.01 -8.78 12 - - => held-stationary nodisplay speed=0
+fix 39 -2.07 0.02 22 0 0.8 => held-stationary nodisplay speed=0
+fix 40 -0.78 17.13 22 - - => held-stationary nodisplay speed=0
+fix 41 -9.80 10.42 22 - - => held-stationary nodisplay speed=0
+fix 42 0.66 -15.78 20 0.1 0.8 => held-stationary nodisplay speed=0
+fix 43 0.00 24.00 15 - - => held-stationary nodisplay speed=0
+fix 44 2.00 26.00 15 - - => held-stationary nodisplay speed=0
+fix 45 13.44 -12.91 22 - - => held-stationary nodisplay speed=0
+fix 46 1.36 1.24 14 - - => held-stationary nodisplay speed=0
+fix 47 -1.01 -0.91 18 0 0.8 => held-stationary nodisplay speed=0
+fix 48 4.69 -14.84 20 0 0.8 => held-stationary nodisplay speed=0
+fix 49 -8.61 3.59 20 - - => held-stationary nodisplay speed=0
+fix 50 -0.07 -2.15 20 0.2 0.8 => held-stationary nodisplay speed=0
+fix 51 -1.41 3.50 12 - - => held-stationary nodisplay speed=0
+fix 52 -10.61 -10.13 18 0.1 0.8 => held-stationary nodisplay speed=0
+fix 53 1.82 -5.10 14 - - => held-stationary nodisplay speed=0
+fix 54 -0.33 13.20 18 0.1 0.8 => held-stationary nodisplay speed=0
+fix 55 -1.41 8.52 22 - - => held-stationary nodisplay speed=0
+fix 56 -11.51 -0.59 18 0.2 0.8 => held-stationary nodisplay speed=0
+fix 57 3.78 5.87 22 - - => held-stationary nodisplay speed=0
+fix 58 0.14 1.11 12 0.2 0.8 => held-stationary nodisplay speed=0
+fix 59 -13.88 0.96 20 0 0.8 => held-stationary nodisplay speed=0
+fix 60 14.00 0.00 10 - - => held-stationary nodisplay speed=0
+fix 61 6.30 -1.97 16 - - => held-stationary nodisplay speed=0
+fix 62 -1.52 -3.05 16 0.2 0.8 => held-stationary nodisplay speed=0
+fix 63 -1.13 -6.78 16 0 0.8 => held-stationary nodisplay speed=0
+fix 64 -2.83 2.31 14 - - => held-stationary nodisplay speed=0
+fix 65 1.52 4.28 20 0 0.8 => held-stationary nodisplay speed=0
+fix 66 3.33 9.60 12 0.1 0.8 => held-stationary nodisplay speed=0
+fix 67 4.94 0.47 12 - - => held-stationary nodisplay speed=0
+fix 68 -12.39 0.08 20 0.1 0.8 => held-stationary nodisplay speed=0
+fix 69 8.98 -4.89 14 - - => held-stationary nodisplay speed=0
+fix 70 5.91 9.69 18 - - => held-stationary nodisplay speed=0
+fix 71 -7.87 2.83 12 - - => held-stationary nodisplay speed=0
+fix 72 4.48 8.60 18 0.2 0.8 => held-stationary nodisplay speed=0
+fix 73 11.36 -11.85 20 0.2 0.8 => held-stationary nodisplay speed=0
+fix 74 -5.13 2.81 16 0.2 0.8 => held-stationary nodisplay speed=0
+fix 75 1.19 0.72 18 0 0.8 => held-stationary nodisplay speed=0
+fix 76 60.00 0.00 10 - - => rejected-jump nodisplay speed=0
+fix 77 -10.06 7.27 20 - - => held-stationary nodisplay speed=0
+fix 78 -10.73 2.99 20 - - => held-stationary nodisplay speed=0
+fix 79 -1.15 4.65 20 - - => held-stationary nodisplay speed=0
+fix 80 1.07 -6.70 14 - - => held-stationary nodisplay speed=0
+fix 81 -11.06 -4.04 20 - - => held-stationary nodisplay speed=0
+fix 82 3.20 2.28 22 0.1 0.8 => held-stationary nodisplay speed=0
+fix 83 3.12 -8.80 12 - - => held-stationary nodisplay speed=0
+fix 84 3.20 -2.95 14 0 0.8 => held-stationary nodisplay speed=0
+fix 85 -2.06 8.35 12 0 0.8 => held-stationary nodisplay speed=0
+fix 86 -12.25 -2.38 18 0 0.8 => held-stationary nodisplay speed=0
+fix 87 120.00 40.00 65 - - => rejected-accuracy nodisplay speed=0
+fix 88 -2.11 -4.82 22 - - => held-stationary nodisplay speed=0
+fix 89 -2.93 -5.32 18 0 0.8 => held-stationary nodisplay speed=0
+fix 90 -13.57 -12.85 22 0.2 0.8 => held-stationary nodisplay speed=0
+fix 91 8.77 7.04 14 - - => held-stationary nodisplay speed=0
+fix 92 -0.58 -0.07 16 - - => held-stationary nodisplay speed=0
+fix 93 11.63 11.77 20 0.2 0.8 => held-stationary nodisplay speed=0
+fix 94 -4.60 -1.01 12 0.2 0.8 => held-stationary nodisplay speed=0
+fix 95 -6.29 10.66 22 - - => held-stationary nodisplay speed=0
+fix 96 -6.83 6.81 16 0 0.8 => held-stationary nodisplay speed=0
+fix 97 1.00 1.00 9 0 0.3 => held-stationary nodisplay speed=0
+status 97 good
+finish none
+records 1
+segments 1
+end
+
+scenario coarse-before-first-fix walking
+status 0 waiting
+fix 1 300.00 0.00 900 - - => rejected-accuracy display
+fix 2 -200.00 50.00 1200 - - => rejected-accuracy nodisplay
+fix 3 40.00 10.00 150 - - => rejected-accuracy display
+fix 4 60.00 -20.00 80 - - => rejected-accuracy display
+fix 5 -10.00 0.00 90 - - => rejected-accuracy nodisplay
+status 5 poor
+fix 6 2.00 1.00 18 - - => accepted-first record segment display
+status 6 poor
+fix 7 1.00 2.00 9 0 0.3 => held-stationary nodisplay
+status 7 good
+status 30 lost
+records 1
+segments 1
+end
+
+scenario walk-straight-doppler walking
+fix 0 0.00 0.00 5 0 0.3 => accepted-first record segment display
+fix 1 0.88 1.23 5 1.4 0.4 => held-stationary
+fix 2 0.54 2.94 5 1.4 0.4 => held-stationary
+fix 3 -0.35 4.22 5 1.4 0.4 => accepted record
+fix 4 0.50 4.87 5 1.4 0.4 => held-within-accuracy
+fix 5 0.28 7.89 5 1.4 0.4 => accepted record
+fix 6 -0.38 9.02 5 1.4 0.4 => held-within-accuracy
+fix 7 -0.30 9.51 5 1.4 0.4 => held-within-accuracy
+fix 8 0.48 11.00 5 1.4 0.4 => accepted record
+fix 9 -0.54 11.84 5 1.4 0.4 => held-within-accuracy
+fix 10 0.03 14.05 5 1.4 0.4 => accepted record
+fix 11 0.32 15.56 5 1.4 0.4 => held-within-accuracy
+fix 12 -0.92 16.17 5 1.4 0.4 => held-within-accuracy
+fix 13 0.24 18.32 5 1.4 0.4 => accepted record
+fix 14 -0.64 19.28 5 1.4 0.4 => held-within-accuracy
+fix 15 -0.62 21.21 5 1.4 0.4 => accepted record
+fix 16 0.70 22.49 5 1.4 0.4 => held-within-accuracy
+fix 17 -0.87 22.97 5 1.4 0.4 => held-within-accuracy
+fix 18 0.61 24.55 5 1.4 0.4 => accepted record
+fix 19 0.25 27.33 5 1.4 0.4 => accepted record
+fix 20 -0.70 27.12 5 1.4 0.4 => held-within-accuracy
+fix 21 -0.66 29.29 5 1.4 0.4 => held-within-accuracy
+fix 22 -0.99 30.17 5 1.4 0.4 => accepted record
+fix 23 0.83 32.64 5 1.4 0.4 => accepted record
+fix 24 -0.34 33.83 5 1.4 0.4 => held-within-accuracy
+fix 25 0.97 34.61 5 1.4 0.4 => held-within-accuracy
+fix 26 0.90 36.09 5 1.4 0.4 => accepted record
+fix 27 0.11 38.20 5 1.4 0.4 => held-within-accuracy
+fix 28 -0.61 38.32 5 1.4 0.4 => accepted record
+fix 29 0.55 40.79 5 1.4 0.4 => accepted record
+fix 30 -0.02 42.00 5 1.4 0.4 => held-within-accuracy
+fix 31 0.73 44.18 5 1.4 0.4 => accepted record
+fix 32 0.21 44.48 5 1.4 0.4 => held-within-accuracy
+fix 33 0.75 46.37 5 1.4 0.4 => held-within-accuracy
+fix 34 -0.40 48.36 5 1.4 0.4 => accepted record
+fix 35 0.59 49.06 5 1.4 0.4 => held-within-accuracy
+fix 36 0.05 50.84 5 1.4 0.4 => accepted record
+fix 37 0.86 51.45 5 1.4 0.4 => held-within-accuracy
+fix 38 -0.41 52.85 5 1.4 0.4 => held-within-accuracy
+fix 39 -0.64 53.86 5 1.4 0.4 => accepted record
+fix 40 -0.21 55.36 5 1.4 0.4 => held-within-accuracy
+finish none
+records 18
+segments 1
+end
+
+scenario slow-walk-no-doppler walking
+fix 0 0.00 0.00 8 - - => accepted-first record segment display
+fix 1 0.00 0.47 8 - - => held-stationary
+fix 2 0.00 0.94 8 - - => held-stationary
+fix 3 0.00 1.41 8 - - => held-stationary
+fix 4 0.00 1.88 8 - - => held-stationary
+fix 5 0.00 2.35 8 - - => held-stationary
+fix 6 0.00 2.82 8 - - => held-stationary
+fix 7 0.00 3.29 8 - - => held-stationary
+fix 8 0.00 3.76 8 - - => held-stationary
+fix 9 0.00 4.23 8 - - => held-stationary
+fix 10 0.00 4.70 8 - - => held-stationary
+fix 11 0.00 5.17 8 - - => held-stationary
+fix 12 0.00 5.64 8 - - => held-stationary
+fix 13 0.00 6.11 8 - - => held-stationary
+fix 14 0.00 6.58 8 - - => held-stationary
+fix 15 0.00 7.05 8 - - => held-stationary
+fix 16 0.00 7.52 8 - - => held-stationary
+fix 17 0.00 7.99 8 - - => held-stationary
+fix 18 0.00 8.46 8 - - => held-stationary
+fix 19 0.00 8.93 8 - - => held-stationary
+fix 20 0.00 9.40 8 - - => accepted record
+fix 21 0.00 9.87 8 - - => held-within-accuracy
+fix 22 0.00 10.34 8 - - => held-within-accuracy
+fix 23 0.00 10.81 8 - - => held-within-accuracy
+fix 24 0.00 11.28 8 - - => held-within-accuracy
+fix 25 0.00 11.75 8 - - => held-stationary
+fix 26 0.00 12.22 8 - - => held-stationary
+fix 27 0.00 12.69 8 - - => held-stationary
+fix 28 0.00 13.16 8 - - => held-stationary
+fix 29 0.00 13.63 8 - - => held-stationary
+fix 30 0.00 14.10 8 - - => held-stationary
+fix 31 0.00 14.57 8 - - => held-stationary
+fix 32 0.00 15.04 8 - - => held-stationary
+fix 33 0.00 15.51 8 - - => held-stationary
+fix 34 0.00 15.98 8 - - => held-stationary
+fix 35 0.00 16.45 8 - - => held-stationary
+fix 36 0.00 16.92 8 - - => held-stationary
+fix 37 0.00 17.39 8 - - => held-stationary
+fix 38 0.00 17.86 8 - - => held-stationary
+fix 39 0.00 18.33 8 - - => held-stationary
+fix 40 0.00 18.80 8 - - => accepted record
+fix 41 0.00 19.27 8 - - => held-within-accuracy
+fix 42 0.00 19.74 8 - - => held-within-accuracy
+fix 43 0.00 20.21 8 - - => held-within-accuracy
+fix 44 0.00 20.68 8 - - => held-within-accuracy
+fix 45 0.00 21.15 8 - - => held-stationary
+fix 46 0.00 21.62 8 - - => held-stationary
+fix 47 0.00 22.09 8 - - => held-stationary
+fix 48 0.00 22.56 8 - - => held-stationary
+fix 49 0.00 23.03 8 - - => held-stationary
+fix 50 0.00 23.50 8 - - => held-stationary
+fix 51 0.00 23.97 8 - - => held-stationary
+fix 52 0.00 24.44 8 - - => held-stationary
+fix 53 0.00 24.91 8 - - => held-stationary
+fix 54 0.00 25.38 8 - - => held-stationary
+fix 55 0.00 25.85 8 - - => held-stationary
+fix 56 0.00 26.32 8 - - => held-stationary
+fix 57 0.00 26.79 8 - - => held-stationary
+fix 58 0.00 27.26 8 - - => held-stationary
+fix 59 0.00 27.73 8 - - => held-stationary
+fix 60 0.00 28.20 8 - - => accepted record
+finish none
+records 4
+segments 1
+end
+
+scenario walk-right-angle walking
+fix 0 0.00 0.00 6 0 0.3 => accepted-first record segment display
+fix 1 0.00 1.40 6 1.4 0.4 => held-stationary
+fix 2 0.00 2.80 6 1.4 0.4 => held-stationary
+fix 3 0.00 4.20 6 1.4 0.4 => accepted record
+fix 4 0.00 5.60 6 1.4 0.4 => held-within-accuracy
+fix 5 0.00 7.00 6 1.4 0.4 => held-within-accuracy
+fix 6 0.00 8.40 6 1.4 0.4 => accepted record
+fix 7 0.00 9.80 6 1.4 0.4 => held-within-accuracy
+fix 8 0.00 11.20 6 1.4 0.4 => held-within-accuracy
+fix 9 0.00 12.60 6 1.4 0.4 => accepted record
+fix 10 0.00 14.00 6 1.4 0.4 => held-within-accuracy
+fix 11 0.00 15.40 6 1.4 0.4 => held-within-accuracy
+fix 12 0.00 16.80 6 1.4 0.4 => accepted record
+fix 13 0.00 18.20 6 1.4 0.4 => held-within-accuracy
+fix 14 0.00 19.60 6 1.4 0.4 => held-within-accuracy
+fix 15 0.00 21.00 6 1.4 0.4 => accepted record
+fix 16 0.00 22.40 6 1.4 0.4 => held-within-accuracy
+fix 17 0.00 23.80 6 1.4 0.4 => held-within-accuracy
+fix 18 0.00 25.20 6 1.4 0.4 => accepted record
+fix 19 0.00 26.60 6 1.4 0.4 => held-within-accuracy
+fix 20 0.00 28.00 6 1.4 0.4 => held-within-accuracy
+fix 21 0.00 29.40 6 1.4 0.4 => accepted record
+fix 22 0.00 30.80 6 1.4 0.4 => held-within-accuracy
+fix 23 1.40 30.80 6 1.4 0.4 => held-within-accuracy
+fix 24 2.80 30.80 6 1.4 0.4 => accepted record
+fix 25 4.20 30.80 6 1.4 0.4 => held-within-accuracy
+fix 26 5.60 30.80 6 1.4 0.4 => held-within-accuracy
+fix 27 7.00 30.80 6 1.4 0.4 => accepted record
+fix 28 8.40 30.80 6 1.4 0.4 => held-within-accuracy
+fix 29 9.80 30.80 6 1.4 0.4 => held-within-accuracy
+fix 30 11.20 30.80 6 1.4 0.4 => accepted record
+fix 31 12.60 30.80 6 1.4 0.4 => held-within-accuracy
+fix 32 14.00 30.80 6 1.4 0.4 => held-within-accuracy
+fix 33 15.40 30.80 6 1.4 0.4 => accepted record
+fix 34 16.80 30.80 6 1.4 0.4 => held-within-accuracy
+fix 35 18.20 30.80 6 1.4 0.4 => held-within-accuracy
+fix 36 19.60 30.80 6 1.4 0.4 => accepted record
+fix 37 21.00 30.80 6 1.4 0.4 => held-within-accuracy
+fix 38 22.40 30.80 6 1.4 0.4 => held-within-accuracy
+fix 39 23.80 30.80 6 1.4 0.4 => accepted record
+fix 40 25.20 30.80 6 1.4 0.4 => held-within-accuracy
+fix 41 26.60 30.80 6 1.4 0.4 => held-within-accuracy
+fix 42 28.00 30.80 6 1.4 0.4 => accepted record
+fix 43 29.40 30.80 6 1.4 0.4 => held-within-accuracy
+fix 44 30.80 30.80 6 1.4 0.4 => held-within-accuracy
+finish none
+records 15
+segments 1
+end
+
+scenario gps-loss-new-segment walking
+fix 0 0.00 0.00 5 0 0.3 => accepted-first record segment display
+fix 1 0.00 1.40 5 1.4 0.4 => held-stationary
+fix 2 0.00 2.80 5 1.4 0.4 => held-stationary
+fix 3 0.00 4.20 5 1.4 0.4 => accepted record
+fix 4 0.00 5.60 5 1.4 0.4 => held-within-accuracy
+fix 5 0.00 7.00 5 1.4 0.4 => accepted record
+fix 6 0.00 8.40 5 1.4 0.4 => held-within-accuracy
+fix 7 0.00 9.80 5 1.4 0.4 => accepted record
+fix 8 0.00 11.20 5 1.4 0.4 => held-within-accuracy
+fix 9 0.00 12.60 5 1.4 0.4 => accepted record
+fix 10 0.00 14.00 5 1.4 0.4 => held-within-accuracy
+fix 36 0.00 49.00 6 1.4 0.4 => accepted-new-segment record segment display
+fix 37 0.00 50.40 5 1.4 0.4 => held-within-accuracy
+fix 38 0.00 51.80 5 1.4 0.4 => accepted record
+fix 39 0.00 53.20 5 1.4 0.4 => held-within-accuracy
+fix 40 0.00 54.60 5 1.4 0.4 => accepted record
+fix 41 0.00 56.00 5 1.4 0.4 => held-within-accuracy
+fix 42 0.00 57.40 5 1.4 0.4 => accepted record
+fix 43 0.00 58.80 5 1.4 0.4 => held-within-accuracy
+fix 44 0.00 60.20 5 1.4 0.4 => accepted record
+fix 45 0.00 61.60 5 1.4 0.4 => held-within-accuracy
+fix 46 0.00 63.00 5 1.4 0.4 => accepted record
+records 11
+segments 2
+end
+
+scenario gap-while-still walking
+fix 0 0.00 0.00 8 0 0.3 => accepted-first record segment display
+fix 1 1.00 1.00 8 0 0.3 => held-stationary nodisplay
+fix 30 2.00 -1.00 9 0 0.3 => held-stationary nodisplay
+records 1
+segments 1
+end
+
+scenario relocation-after-agreeing-jumps walking
+fix 0 0.00 0.00 20 - - => accepted-first record segment display
+fix 1 400.00 0.00 8 - - => rejected-jump nodisplay
+fix 2 401.00 1.00 8 - - => rejected-jump nodisplay
+fix 3 400.00 2.00 8 - - => accepted-relocated record segment display
+fix 4 401.00 2.00 8 0 0.3 => held-stationary nodisplay
+records 2
+segments 2
+end
+
+scenario scattered-jumps-rejected walking
+fix 0 0.00 0.00 10 - - => accepted-first record segment display
+fix 1 300.00 0.00 10 - - => rejected-jump
+fix 2 -300.00 0.00 10 - - => rejected-jump
+fix 3 0.00 300.00 10 - - => rejected-jump
+fix 4 0.00 -300.00 10 - - => rejected-jump
+fix 5 1.00 1.00 10 0 0.3 => held-stationary
+records 1
+segments 1
+end
+
+scenario invalid-stale-out-of-order walking
+fix 10 0.00 0.00 nan - - => rejected-invalid
+fix 10 0.00 0.00 -1 - - => rejected-invalid
+fix 10 0.00 0.00 10 - - now=21 => rejected-stale
+fix 10 0.00 0.00 10 - - now=8.9 => rejected-stale
+fix 10 0.00 0.00 10 - - now=11 => accepted-first record segment display
+fix 10 1.00 0.00 10 - - now=11 => rejected-out-of-order
+fix 9 1.00 0.00 10 - - now=11 => rejected-out-of-order
+fix 11 1.00 0.00 10 0 0.3 => held-stationary
+fix 12 0.00 0.00 10 0 9 => held-stationary
+records 1
+segments 1
+end
+
+scenario driving-profile driving
+fix 0 0.00 0.00 6 0 0.3 => accepted-first record segment display
+fix 1 0.00 15.00 6 15 0.5 => held-stationary
+fix 2 0.00 30.00 6 15 0.5 => accepted record
+fix 3 0.00 45.00 6 15 0.5 => accepted record
+fix 4 0.00 60.00 6 15 0.5 => accepted record
+fix 5 0.00 75.00 6 15 0.5 => accepted record
+fix 6 0.00 90.00 6 15 0.5 => accepted record
+fix 7 0.00 105.00 6 15 0.5 => accepted record
+fix 8 0.00 120.00 6 15 0.5 => accepted record
+fix 9 0.00 135.00 6 15 0.5 => accepted record
+fix 10 0.00 150.00 6 15 0.5 => accepted record
+fix 11 0.00 165.00 6 15 0.5 => accepted record
+fix 12 0.00 180.00 6 15 0.5 => accepted record
+fix 13 0.00 195.00 6 15 0.5 => accepted record
+fix 14 0.00 210.00 6 15 0.5 => accepted record
+fix 15 0.00 225.00 6 15 0.5 => accepted record
+fix 16 0.00 240.00 6 15 0.5 => accepted record
+fix 17 0.00 255.00 6 15 0.5 => accepted record
+fix 18 0.00 270.00 6 15 0.5 => accepted record
+fix 19 0.00 285.00 6 15 0.5 => accepted record
+fix 20 0.00 300.00 6 15 0.5 => accepted record
+records 20
+segments 1
+end
+
+scenario finish-adds-last-step walking
+fix 0 0.00 0.00 4 0 0.3 => accepted-first record segment display
+fix 1 0.00 1.40 4 1.4 0.3 => held-stationary
+fix 2 0.00 2.80 4 1.4 0.3 => held-stationary
+fix 3 0.00 4.20 4 1.4 0.3 => accepted record
+fix 4 0.00 5.60 4 1.4 0.3 => held-within-accuracy
+fix 5 0.00 7.00 4 1.4 0.3 => accepted record
+fix 6 0.00 8.40 4 1.4 0.3 => held-within-accuracy
+fix 7 0.00 9.80 4 1.4 0.3 => accepted record
+fix 8 0.00 11.20 4 1.4 0.3 => held-within-accuracy
+fix 9 0.00 12.20 4 0 0.3 => held-within-accuracy
+finish record
+records 4
+segments 1
+end
+
+scenario walking-speed-limit walking
+fix 0 0.00 0.00 4 0 0.3 => accepted-first record segment display
+fix 1 0.00 20.00 4 - - => rejected-jump nodisplay
+fix 2 0.00 1.00 4 0 0.3 => held-stationary nodisplay
+records 1
+segments 1
+end
+
+scenario cycling-speed-limit cycling
+fix 0 0.00 0.00 4 0 0.3 => accepted-first record segment display
+fix 1 0.00 20.00 4 - - => held-stationary nodisplay
+fix 2 0.00 40.00 4 - - => accepted record display
+records 2
+segments 1
+end
