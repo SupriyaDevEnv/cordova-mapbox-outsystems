@@ -103,7 +103,7 @@ public class StyleTest {
         p.loadReadyStyle("closing", "initialized", closed);
         Consumer<Object> closedCompletion = p.mapView.loaded;
         p.cancelPendingStyle();
-        closed.error("Map closed; operation cancelled.");
+        closed.error("MAPBOX_OPERATION_CANCELLED");
         p.mapView = new MapView();
         CallbackContext next = new CallbackContext();
         p.loadReadyStyle("next", "initialized", next);
@@ -161,7 +161,7 @@ class TestPlugin {
         loadReadyStyle("closing", status: "initialized", command: closed)
         let closedCompletion = mapView!.completion!
         cancelPendingStyle()
-        sendError("Map closed; operation cancelled.", closed)
+        sendError("MAPBOX_OPERATION_CANCELLED", closed)
         mapView = MapView()
         let next = CDVInvokedUrlCommand()
         loadReadyStyle("next", status: "initialized", command: next)

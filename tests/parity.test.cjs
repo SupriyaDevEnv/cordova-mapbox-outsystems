@@ -261,7 +261,7 @@ test('iOS reports partial and total failures when updating a layer group', () =>
   assert.match(body, /"failedCount": failedLayers\.count/);
   assert.match(body, /"failedLayers": failedLayers/);
   assert.match(body, /"matchedLayers": layerIds\.count/);
-  assert.match(body, /self\.sendError\(message, command\)/);
+  assert.match(body, /self\.sendError\("MAPBOX_GROUP_PARTIAL_FAILURE", command\)/);
 });
 
 test('ToggleOverlays queues requests in order and reloads updated style JSON', () => {

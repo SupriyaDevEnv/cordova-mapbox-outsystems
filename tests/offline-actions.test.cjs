@@ -59,18 +59,17 @@ test('detail sets maxZoom for downloads and estimates without changing the calle
 
 test('invalid detail or zoom is rejected before native', async () => {
   const { api, calls } = bridge();
-  await assert.rejects(api.downloadOfflineRegion({ detail: 'ultra' }), /detail must be/);
-  await assert.rejects(api.downloadOfflineRegionForRect({ detail: 'low', maxZoom: 14 }), /either detail or maxZoom/);
-  await assert.rejects(api.estimateOfflineRegionSize({ minZoom: 0 }), /Offline zoom/);
-  await assert.rejects(api.estimateOfflineRegionSizeForRect({ minZoom: 14, detail: 'low' }), /Offline zoom/);
+  await assert.rejects(api.downloadOfflineRegion({ detail: 'ultra' }), /MAPBOX_INVALID_OFFLINE_DETAIL/);
+  await assert.rejects(api.downloadOfflineRegionForRect({ detail: 'low', maxZoom: 14 }), /MAPBOX_DETAIL_AND_MAXZOOM_CONFLICT/);
+  await assert.rejects(api.estimateOfflineRegionSize({ minZoom: 0 }), /MAPBOX_INVALID_OFFLINE_ZOOM/);
+  await assert.rejects(api.estimateOfflineRegionSizeForRect({ minZoom: 14, detail: 'low' }), /MAPBOX_INVALID_OFFLINE_ZOOM/);
   assert.equal(calls.length, 0);
 });
 
 test('a cancelled download rejects as a cancellation', async () => {
-  const { api } = bridge((resolve, reject) => reject('Offline download cancelled.'));
+  const { api } = bridge((resolve, reject) => reject('MAPBOX_DOWNLOAD_CANCELLED'));
   await assert.rejects(api.downloadOfflineRegion({}), (error) => {
-    assert.equal(error.code, 'MAPBOX_OPERATION_CANCELLED');
-    assert.equal(error.action, 'downloadOfflineRegion');
+    assert.equal(error, 'MAPBOX_DOWNLOAD_CANCELLED');
     assert.ok(api.isCancellationError(error));
     return true;
   });
@@ -83,15 +82,15 @@ test('both platforms implement every new action', () => {
   }
 });
 
-test('cancel ignores the old download and rejects it with the shared message', () => {
+test('cancel ignores the old download and rejects it with the shared code', () => {
   const a = between(android, 'private void cancelOfflineDownload(', 'private void getOfflineRegionIds(');
   const i = between(ios, 'func cancelOfflineDownload(command:', '@objc(getOfflineRegionIds:)');
   assert.match(a, /offlineDownloadToken\+\+/);
   assert.match(a, /cancelCurrentDownload\(\)/);
-  assert.match(a, /"Offline download cancelled\."/);
+  assert.match(a, /"MAPBOX_DOWNLOAD_CANCELLED"/);
   assert.match(i, /offlineDownloadToken &\+= 1/);
   assert.match(i, /cancelCurrentDownload\(\)/);
-  assert.match(i, /"Offline download cancelled\."/);
+  assert.match(i, /"MAPBOX_DOWNLOAD_CANCELLED"/);
   // Every Mapbox download callback checks the token, so a late completion cannot
   // finish the next download or clear its in-progress flag.
   const aChain = between(android, 'private void startOfflineDownload(', 'private static Polygon offlineAreaPolygon(');
@@ -112,7 +111,7 @@ test('iOS rectangle downloads report detailed stages and time out during the reg
   assert.match(iDownload, /phase: "region-scan-start"/);
   assert.match(iDownload, /phase: "region-scan-complete"/);
   assert.match(iDownload, /asyncAfter\(deadline: \.now\(\) \+ 60/);
-  assert.match(iDownload, /Timed out while checking existing offline regions/);
+  assert.match(iDownload, /MAPBOX_REGION_SCAN_TIMEOUT/);
   assert.match(iProgress, /payload\["stage"\] = stage/);
   assert.match(iProgress, /payload\["message"\] = message/);
 });

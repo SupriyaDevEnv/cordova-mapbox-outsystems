@@ -48,11 +48,11 @@ test('both platforms parse bounds or polygon with the same rules', () => {
   const a = between(android, 'private static Polygon offlineAreaPolygon(', 'private static double[] polygonBounds(');
   const i = between(ios, 'private func offlineAreaPolygon(', 'private func polygonBounds(');
   for (const source of [a, i]) {
-    assert.match(source, /Pass either bounds or polygon, not both\./);
-    assert.match(source, /south must be less than north and west less than east/);
+    assert.match(source, /MAPBOX_BOUNDS_AND_POLYGON_CONFLICT/);
+    assert.match(source, /MAPBOX_BOUNDS_INVERTED/);
     assert.match(source, /"Polygon"/);
-    assert.match(source, /at least 3 positions/);
-    assert.match(source, /too many positions/);
+    assert.match(source, /MAPBOX_POLYGON_TOO_FEW_POSITIONS/);
+    assert.match(source, /MAPBOX_POLYGON_TOO_MANY_POSITIONS/);
   }
   assert.match(android, /MAX_OFFLINE_POLYGON_POINTS = 1000;/);
   assert.match(ios, /maxOfflinePolygonPoints = 1000/);

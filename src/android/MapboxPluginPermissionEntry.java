@@ -30,7 +30,7 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
 
         synchronized (pendingLocationActions) {
             if (pendingLocationActions.size() >= 32 || args.toString().length() > MapboxSecurity.MAX_INPUT_CHARS) {
-                callbackContext.error("Too many pending location requests or input too large.");
+                callbackContext.error("MAPBOX_TOO_MANY_LOCATION_REQUESTS");
                 return true;
             }
             pendingLocationActions.add(new PendingAction(action, args, callbackContext));
@@ -96,7 +96,7 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
 
         if (!granted) {
             for (PendingAction action : actions) {
-                action.callbackContext.error("Location permission is not granted.");
+                action.callbackContext.error("MAPBOX_LOCATION_PERMISSION_DENIED");
             }
             return;
         }
@@ -110,7 +110,7 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
     protected void cancelPendingLocationActions() {
         synchronized (pendingLocationActions) {
             for (PendingAction action : pendingLocationActions) {
-                action.callbackContext.error("Location request was cancelled.");
+                action.callbackContext.error("MAPBOX_LOCATION_REQUEST_CANCELLED");
             }
             pendingLocationActions.clear();
         }

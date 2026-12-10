@@ -98,10 +98,10 @@ test('downloads continue with a logged best-effort limit check when a store cann
 
   assert.match(aLoad, /result\.isError\(\)[\s\S]*?loadOfflineRegions\(stores, index \+ 1/);
   assert.match(aDownload, /if \(error != null\)\s*\{\s*Log\.w\(/);
-  assert.match(aList, /if \(error != null\)\s*\{\s*callback\.error\(error\)/);
+  assert.match(aList, /if \(error != null\)\s*\{\s*callback\.error\(sanitizeError\("MAPBOX_REGION_READ_FAILED", error\)\)/);
   assert.match(iLoad, /case \.failure\(let error\):[\s\S]*?self\.loadOfflineRegions\(/);
   assert.match(iDownload, /if let error = error\s*\{\s*NSLog\(/);
-  assert.match(iList, /sendError\(error \?\? "Failed to read offline regions\."/);
+  assert.match(iList, /sendError\(self\.sanitizeError\(code: "MAPBOX_REGION_READ_FAILED", detail: error\)/);
 });
 
 test('showOfflineRegion reads the active isolated store and directs other regions to initializeOffline', () => {
@@ -109,7 +109,7 @@ test('showOfflineRegion reads the active isolated store and directs other region
   const i = between(ios, 'private func showDownloadedRegion(', 'private func geometryCoordinates(');
   for (const source of [a, i]) {
     assert.match(source, /activeOfflineRegionStore/);
-    assert.match(source, /Open this isolated region with initializeOffline/);
+    assert.match(source, /MAPBOX_REGION_REQUIRES_INITIALIZE_OFFLINE/);
     assert.match(source, /getTileRegionGeometry|tileRegionGeometry/);
     assert.match(source, /getTileRegionMetadata|tileRegionMetadata/);
   }

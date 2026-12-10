@@ -103,20 +103,20 @@ class MapboxPluginParity: MapboxPlugin {
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             let authorization = CLLocationManager.authorizationStatus()
             if authorization == .denied || authorization == .restricted {
-                self.sendError("Location permission is not granted.", command)
+                self.sendError("MAPBOX_LOCATION_PERMISSION_DENIED", command)
                 return
             }
 
             if let previous = self.moveLocationCallbackId {
                 // Settle the earlier request, as Android does, instead of orphaning it.
                 self.stopMoveLocationUpdates()
-                self.sendError("Location request superseded.", callbackId: previous)
+                self.sendError("MAPBOX_LOCATION_REQUEST_SUPERSEDED", callbackId: previous)
             }
 
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
@@ -146,7 +146,7 @@ class MapboxPluginParity: MapboxPlugin {
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self = self, self.moveLocationCallbackId == callbackId else { return }
                 self.stopMoveLocationUpdates()
-                self.sendError("No valid location update received within 15 seconds.", callbackId: callbackId)
+                self.sendError("MAPBOX_LOCATION_TIMEOUT", callbackId: callbackId)
             }
             self.moveLocationTimeoutWork = timeout
             DispatchQueue.main.asyncAfter(deadline: .now() + self.moveLocationTimeout, execute: timeout)
@@ -163,18 +163,18 @@ class MapboxPluginParity: MapboxPlugin {
             let visible = options["visible"] as? Bool ?? true
 
             guard !layerId.isEmpty else {
-                self.sendError("layerId is required", command)
+                self.sendError("MAPBOX_LAYER_ID_REQUIRED", command)
                 return
             }
 
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             let exists = mapView.mapboxMap.allLayerIdentifiers.contains { $0.id == layerId }
             guard exists else {
-                self.sendError("Layer not found in current style: \(layerId)", command)
+                self.sendError("MAPBOX_LAYER_NOT_FOUND", command)
                 return
             }
 
@@ -186,7 +186,7 @@ class MapboxPluginParity: MapboxPlugin {
                 )
                 self.sendSuccess(command)
             } catch {
-                self.sendError("Failed to change layer visibility.", command)
+                self.sendError("MAPBOX_LAYER_VISIBILITY_FAILED", command)
             }
         }
     }
@@ -201,8 +201,8 @@ class MapboxPluginParity: MapboxPlugin {
         rememberCommand(command)
         runForSession {
             guard let groupId = self.requiredGroupId(command) else { return }
-            guard let map = self.loadedStyleMap(command, notInitialized: "Map is not initialized.",
-                                                notLoaded: "Style is not loaded.") else { return }
+            guard let map = self.loadedStyleMap(command, notInitialized: "MAPBOX_MAP_NOT_INITIALIZED",
+                                                notLoaded: "MAPBOX_STYLE_NOT_LOADED") else { return }
             let layers: [[String: Any]] = map.allLayerIdentifiers
                 .filter { self.layerGroup(map, $0.id) == groupId }
                 .map { ["id": $0.id, "name": $0.id, "type": $0.type.rawValue] }
@@ -221,8 +221,8 @@ class MapboxPluginParity: MapboxPlugin {
             guard let groupId = self.requiredGroupId(command) else { return }
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
             let visible = options["visible"] as? Bool ?? true
-            guard let map = self.loadedStyleMap(command, notInitialized: "Map is not initialized.",
-                                                notLoaded: "Style is not loaded.") else { return }
+            guard let map = self.loadedStyleMap(command, notInitialized: "MAPBOX_MAP_NOT_INITIALIZED",
+                                                notLoaded: "MAPBOX_STYLE_NOT_LOADED") else { return }
 
             let layerIds = map.allLayerIdentifiers.map { $0.id }.filter {
                 (self.layerGroup(map, $0) ?? "")
@@ -253,14 +253,13 @@ class MapboxPluginParity: MapboxPlugin {
                 ]
                 do {
                     let data = try JSONSerialization.data(withJSONObject: errorResult)
-                    guard let message = String(data: data, encoding: .utf8) else {
-                        self.sendError("Failed to encode group visibility error.", command)
-                        return
+                    if let detail = String(data: data, encoding: .utf8) {
+                        NSLog("MapboxPlugin: setLayerGroupVisibility: no layer updated: %@", detail)
                     }
-                    self.sendError(message, command)
+                    self.sendError("MAPBOX_GROUP_PARTIAL_FAILURE", command)
                 } catch {
                     self.sendError(
-                        "Failed to encode group visibility error: \(error.localizedDescription)",
+                        "MAPBOX_STYLE_SERIALIZE_FAILED",
                         command
                     )
                 }
@@ -288,7 +287,7 @@ class MapboxPluginParity: MapboxPlugin {
             let visible = options["visible"] as? Bool ?? true
 
             guard !groupId.isEmpty else {
-                self.sendError("groupId is required", command)
+                self.sendError("MAPBOX_GROUP_ID_REQUIRED", command)
                 return
             }
 
@@ -309,8 +308,8 @@ class MapboxPluginParity: MapboxPlugin {
     ) {
         guard let map = loadedStyleMap(
                 command,
-                notInitialized: "Map is not initialized.",
-                notLoaded: "Style is not loaded."
+                notInitialized: "MAPBOX_MAP_NOT_INITIALIZED",
+                notLoaded: "MAPBOX_STYLE_NOT_LOADED"
         ) else { return }
 
         do {
@@ -318,7 +317,7 @@ class MapboxPluginParity: MapboxPlugin {
                 with: Data(map.styleJSON.utf8)
             ) as? [String: Any],
                   var layers = styleRoot["layers"] as? [Any] else {
-                sendError("No root-level layers found in style JSON", command)
+                sendError("MAPBOX_STYLE_LAYERS_UNAVAILABLE", command)
                 return
             }
 
@@ -361,7 +360,7 @@ class MapboxPluginParity: MapboxPlugin {
             styleRoot["layers"] = layers
             let data = try JSONSerialization.data(withJSONObject: styleRoot)
             guard let styleJSON = String(data: data, encoding: .utf8) else {
-                sendError("Failed to serialize updated style JSON.", command)
+                sendError("MAPBOX_STYLE_SERIALIZE_FAILED", command)
                 return
             }
 
@@ -382,7 +381,7 @@ class MapboxPluginParity: MapboxPlugin {
             )
         } catch {
             sendError(
-                "Failed to update group visibility: \(error.localizedDescription)",
+                "MAPBOX_GROUP_VISIBILITY_FAILED",
                 command
             )
         }
@@ -394,7 +393,7 @@ class MapboxPluginParity: MapboxPlugin {
         runForSession {
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
             guard let overlays = options["overlays"] as? [Any], !overlays.isEmpty else {
-                self.sendError("overlays must be a non-empty array.", command); return
+                self.sendError("MAPBOX_OVERLAYS_REQUIRED", command); return
             }
             var requested: [(String, Bool)] = []
             var groups = Set<String>()
@@ -403,14 +402,14 @@ class MapboxPluginParity: MapboxPlugin {
                       let rawId = item["groupId"] as? String,
                       let number = item["visible"] as? NSNumber,
                       CFGetTypeID(number) == CFBooleanGetTypeID() else {
-                    self.sendError("Each overlay requires a non-empty groupId and boolean visible.", command); return
+                    self.sendError("MAPBOX_INVALID_OVERLAY", command); return
                 }
                 let id = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !id.isEmpty else {
-                    self.sendError("Each overlay requires a non-empty groupId and boolean visible.", command); return
+                    self.sendError("MAPBOX_INVALID_OVERLAY", command); return
                 }
                 guard groups.insert(id).inserted else {
-                    self.sendError("Duplicate overlay groupId.", command); return
+                    self.sendError("MAPBOX_DUPLICATE_OVERLAY_GROUP", command); return
                 }
                 requested.append((id, number.boolValue))
             }
@@ -421,12 +420,12 @@ class MapboxPluginParity: MapboxPlugin {
     }
 
     private func applyMultipleOverlayToggles(_ requested: [(String, Bool)], command: CDVInvokedUrlCommand) {
-        guard let map = loadedStyleMap(command, notInitialized: "Map is not initialized.",
-                                       notLoaded: "Style is not loaded.") else { return }
+        guard let map = loadedStyleMap(command, notInitialized: "MAPBOX_MAP_NOT_INITIALIZED",
+                                       notLoaded: "MAPBOX_STYLE_NOT_LOADED") else { return }
         do {
             guard var root = try JSONSerialization.jsonObject(with: Data(map.styleJSON.utf8)) as? [String: Any],
                   var layers = root["layers"] as? [Any] else {
-                sendError("No root-level layers found in style JSON", command); return
+                sendError("MAPBOX_STYLE_LAYERS_UNAVAILABLE", command); return
             }
             var groups: [[String: Any]] = []
             var total = 0
@@ -456,11 +455,11 @@ class MapboxPluginParity: MapboxPlugin {
             root["layers"] = layers
             let data = try JSONSerialization.data(withJSONObject: root)
             guard let json = String(data: data, encoding: .utf8) else {
-                sendError("Failed to serialize updated style JSON.", command); return
+                sendError("MAPBOX_STYLE_SERIALIZE_FAILED", command); return
             }
             loadReadyStyleJSON(json, successPayload: result, command: command)
         } catch {
-            sendError("Failed to update group visibility: \(error.localizedDescription)", command)
+            sendError("MAPBOX_GROUP_VISIBILITY_FAILED", command)
         }
     }
 
@@ -468,7 +467,7 @@ class MapboxPluginParity: MapboxPlugin {
         let options = command.argument(at: 0) as? [String: Any] ?? [:]
         let groupId = (options["groupId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !groupId.isEmpty else {
-            sendError("groupId is required", command)
+            sendError("MAPBOX_GROUP_ID_REQUIRED", command)
             return nil
         }
         return groupId
@@ -529,7 +528,7 @@ class MapboxPluginParity: MapboxPlugin {
         if manager === moveLocationManager, let callbackId = moveLocationCallbackId {
             stopMoveLocationUpdates()
             sendError(
-                "Failed to get current location.",
+                "MAPBOX_LOCATION_FAILED",
                 callbackId: callbackId
             )
             return
@@ -571,7 +570,7 @@ class MapboxPluginParity: MapboxPlugin {
               coordinate.longitude >= -180, coordinate.longitude <= 180 else {
             stopMoveLocationUpdates()
             sendError(
-                "Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].",
+                "MAPBOX_INVALID_COORDINATES",
                 callbackId: callbackId
             )
             return
@@ -582,7 +581,7 @@ class MapboxPluginParity: MapboxPlugin {
 
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", callbackId: callbackId)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", callbackId: callbackId)
                 return
             }
 

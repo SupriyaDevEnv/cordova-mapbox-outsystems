@@ -35,10 +35,10 @@ test('removeMarker dispatches the exact ID and supports Promise and success call
 test('invalid IDs reject or reach the error callback without dispatch', async () => {
   const { api, calls } = host();
   for (const id of [undefined, null, '', 0, 42, false, {}, [], { id: 'pin' }]) {
-    await assert.rejects(api.removeMarker(id), /markerId must be a non-empty string/);
+    await assert.rejects(api.removeMarker(id), (e) => e === 'MAPBOX_MARKER_ID_REQUIRED');
     let received;
     await api.removeMarker(id, assert.fail, error => { received = error; });
-    assert.equal(received.message, 'markerId must be a non-empty string.');
+    assert.equal(received, 'MAPBOX_MARKER_ID_REQUIRED');
   }
   assert.equal(calls.length, 0);
 });
@@ -46,13 +46,13 @@ test('invalid IDs reject or reach the error callback without dispatch', async ()
 test('native failures reach Promise and callback callers', async () => {
   const { api, calls } = host();
   const request = api.removeMarker('pin');
-  calls.at(-1).fail('Failed to remove marker');
-  await assert.rejects(request, error => error === 'Failed to remove marker');
+  calls.at(-1).fail('MAPBOX_MARKER_REMOVE_FAILED');
+  await assert.rejects(request, error => error === 'MAPBOX_MARKER_REMOVE_FAILED');
   let received;
   const callbackRequest = api.removeMarker('pin', assert.fail, error => { received = error; });
-  calls.at(-1).fail('Failed to remove marker');
+  calls.at(-1).fail('MAPBOX_MARKER_REMOVE_FAILED');
   await callbackRequest;
-  assert.equal(received, 'Failed to remove marker');
+  assert.equal(received, 'MAPBOX_MARKER_REMOVE_FAILED');
 });
 
 test('removal leaves the marker click stream active, including after repeated removal', async () => {
@@ -75,7 +75,7 @@ test('close cancels pending removal once and suppresses a late native reply', as
   let failures = 0;
   const removal = api.removeMarker('pin', assert.fail, error => {
     failures++;
-    assert.equal(error.code, 'MAPBOX_OPERATION_CANCELLED');
+    assert.equal(error, 'MAPBOX_OPERATION_CANCELLED');
   });
   const pending = calls.at(-1);
   const close = api.close();

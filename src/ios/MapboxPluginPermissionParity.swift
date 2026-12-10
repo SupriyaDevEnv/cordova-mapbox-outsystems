@@ -75,14 +75,14 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
             }
         } else {
             for action in actions {
-                fail(action, message: "Location permission is not granted.")
+                fail(action, message: "MAPBOX_LOCATION_PERMISSION_DENIED")
             }
         }
     }
 
     override func closeInternal() {
         for action in pendingLocationActions {
-            fail(action, message: "Location request was cancelled.")
+            fail(action, message: "MAPBOX_LOCATION_REQUEST_CANCELLED")
         }
         pendingLocationActions.removeAll()
         locationPermissionRequestInFlight = false
@@ -101,12 +101,12 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
             }
 
             if status == .denied || status == .restricted {
-                self.fail(action, message: "Location permission is not granted.")
+                self.fail(action, message: "MAPBOX_LOCATION_PERMISSION_DENIED")
                 return
             }
 
             guard self.pendingLocationActions.count < 32 else {
-                self.fail(action, message: "Too many pending location requests."); return
+                self.fail(action, message: "MAPBOX_TOO_MANY_LOCATION_REQUESTS"); return
             }
             self.pendingLocationActions.append(action)
             if !self.locationPermissionRequestInFlight {

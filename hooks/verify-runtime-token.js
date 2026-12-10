@@ -6,7 +6,7 @@ function decode(value) {
     if (entity[0] === '#') {
       const hex = entity[1].toLowerCase() === 'x';
       const code = parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
-      if (code > 0x10ffff) throw new Error('Invalid XML character reference.');
+      if (code > 0x10ffff) throw new Error('MAPBOX_INVALID_CONFIG_XML');
       return String.fromCodePoint(code);
     }
     return { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' }[entity.toLowerCase()];
@@ -28,7 +28,7 @@ function verify(xml) {
     // Native initialization fails closed until a valid public token is present.
     if (!token || token === '__MAPBOX_ACCESS_TOKEN_NOT_SET__' || token === '$MAPBOX_ACCESS_TOKEN') continue;
     if (!/^pk\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
-      throw new Error('MAPBOX_ACCESS_TOKEN must be a public pk.* token. Never package secret tokens.');
+      throw new Error('MAPBOX_SECRET_TOKEN_IN_BUILD');
     }
   }
 }

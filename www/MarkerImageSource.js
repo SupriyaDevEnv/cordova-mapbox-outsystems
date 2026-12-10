@@ -27,13 +27,13 @@ function warn(win, message, detail) {
 
 function base64Encode(win, binary) {
   var encode = (win && win.btoa) || (typeof btoa === 'function' ? btoa : null);
-  if (!encode) throw new Error('Base64 encoding is not available.');
+  if (!encode) throw 'MAPBOX_BASE64_UNAVAILABLE';
   return encode(binary);
 }
 
 function base64Decode(win, text) {
   var decode = (win && win.atob) || (typeof atob === 'function' ? atob : null);
-  if (!decode) throw new Error('Base64 decoding is not available.');
+  if (!decode) throw 'MAPBOX_BASE64_UNAVAILABLE';
   return decode(text);
 }
 
@@ -63,16 +63,16 @@ function readBinary(win, value, declaredMime) {
       var comma = text.indexOf(',');
       var header = comma < 0 ? '' : text.slice(0, comma + 1).toLowerCase();
       var match = /^data:([a-z0-9.+\/-]*)(;[^,]*)?;base64,$/.exec(header);
-      if (!match) throw new Error('data URI must be base64 encoded.');
+      if (!match) throw 'MAPBOX_INVALID_MARKER_IMAGE';
       mime = normalizeMime(match[1]) || mime;
       text = text.slice(comma + 1);
     }
     // OutSystems BinaryToBase64 output, possibly wrapped or URL-safe.
     base64 = text.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
     var rest = base64.length % 4;
-    if (rest === 1) throw new Error('not valid base64.');
+    if (rest === 1) throw 'MAPBOX_INVALID_MARKER_IMAGE';
     if (rest) base64 += rest === 2 ? '==' : '=';
-    if (!/^[A-Za-z0-9+\/]+={0,2}$/.test(base64)) throw new Error('not valid base64.');
+    if (!/^[A-Za-z0-9+\/]+={0,2}$/.test(base64)) throw 'MAPBOX_INVALID_MARKER_IMAGE';
   } else if (value instanceof ArrayBuffer) {
     base64 = bytesToBase64(win, new Uint8Array(value));
   } else if (value && ArrayBuffer.isView(value)) {
@@ -80,17 +80,17 @@ function readBinary(win, value, declaredMime) {
   } else if (Array.isArray(value)) {
     for (var i = 0; i < value.length; i++) {
       if (typeof value[i] !== 'number' || value[i] < 0 || value[i] > 255 || value[i] % 1) {
-        throw new Error('byte arrays may contain only integers 0-255.');
+        throw 'MAPBOX_INVALID_MARKER_IMAGE';
       }
     }
     base64 = bytesToBase64(win, Uint8Array.from(value));
   } else {
-    throw new Error('expected a base64 string, data URI, ArrayBuffer, Uint8Array or byte array.');
+    throw 'MAPBOX_INVALID_MARKER_IMAGE';
   }
   var padding = /==$/.test(base64) ? 2 : /=$/.test(base64) ? 1 : 0;
   var size = base64.length / 4 * 3 - padding;
-  if (size <= 0) throw new Error('image data is empty.');
-  if (size > MAX_SOURCE_BYTES) throw new Error('image data exceeds 10 MiB.');
+  if (size <= 0) throw 'MAPBOX_INVALID_MARKER_IMAGE';
+  if (size > MAX_SOURCE_BYTES) throw 'MAPBOX_INVALID_MARKER_IMAGE';
   return { base64: base64, mime: sniffMime(win, base64) || mime, size: size };
 }
 
@@ -240,7 +240,8 @@ function stage(win, marker, keys, label) {
   try {
     image = readBinary(win, binary, mime);
   } catch (error) {
-    throw new Error('Invalid ' + keys.binary + ' for marker ' + label + ': ' + error.message);
+    // Base64 support missing is an environment problem; anything else is a bad image.
+    throw error === 'MAPBOX_BASE64_UNAVAILABLE' ? error : 'MAPBOX_INVALID_MARKER_IMAGE';
   }
   var url = copy[keys.url];
   delete copy[keys.url];

@@ -46,14 +46,10 @@ test('invalid bounds reject before reaching Cordova, including non-finite values
   const { api, calls } = bridge();
   for (const key of ['minZoom', 'maxZoom']) {
     for (const value of [NaN, Infinity, -Infinity, -0.01, 25.5001, '18', '', true, false, [], {}, new Number(18)]) {
-      await assert.rejects(api.initialize({ [key]: value }), {
-        message: key + ' must be a finite number between 0 and 25.5.'
-      });
+      await assert.rejects(api.initialize({ [key]: value }), (e) => e === 'MAPBOX_INVALID_ZOOM');
     }
   }
-  await assert.rejects(api.initialize({ minZoom: 19, maxZoom: 18 }), {
-    message: 'minZoom must be less than or equal to maxZoom.'
-  });
+  await assert.rejects(api.initialize({ minZoom: 19, maxZoom: 18 }), (e) => e === 'MAPBOX_INVALID_ZOOM_RANGE');
   assert.equal(calls.length, 0);
 });
 
@@ -69,7 +65,7 @@ test('offline limits and defaults are unchanged', async () => {
   for (const name of ['downloadOfflineRegion', 'downloadOfflineRegionForRect']) {
     await api[name]({});
     await api[name]({ minZoom: 18, maxZoom: 18 });
-    await assert.rejects(api[name]({ minZoom: 0, maxZoom: 25.5 }), /Offline zoom/);
+    await assert.rejects(api[name]({ minZoom: 0, maxZoom: 25.5 }), (e) => e === 'MAPBOX_INVALID_OFFLINE_ZOOM');
   }
   assert.equal(calls.length, 4);
 });
@@ -89,7 +85,7 @@ test('native source guards preserve optional bounds and enforce constraints befo
   for (const body of [a, i]) {
     assert.ok(body.indexOf('optionalCameraZoom') < body.indexOf('closeInternal()'));
     assert.match(body, /minZoom > maxZoom/);
-    assert.match(body, /Camera zoom bounds conflict with the map's default bounds\./);
+    assert.match(body, /MAPBOX_ZOOM_BOUNDS_CONFLICT/);
   }
   assert.match(a, /if \(minZoom != null \|\| maxZoom != null\)/);
   assert.match(a, /if \(minZoom != null\) bounds\.minZoom\(minZoom\)/);

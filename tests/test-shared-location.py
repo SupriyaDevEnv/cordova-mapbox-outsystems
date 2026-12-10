@@ -20,7 +20,7 @@ assert '.addOnSuccessListener(' in ensure and '.addOnFailureListener(' in ensure
 assert ensure.index('.addOnSuccessListener(') < ensure.index('locationSubscriptionReady = true;')
 assert 'fusedLocationCallback != subscription' in ensure
 assert '.removeLocationUpdates(subscription)' in ensure
-assert 'stopSharedLocationUpdates("Map closed; operation cancelled.")' in source
+assert 'stopSharedLocationUpdates("MAPBOX_OPERATION_CANCELLED")' in source
 assert 'removeLocationUpdates' not in method('    private void stopUserTracking(')
 # Recentering completes from any fresh fix and never waits for camera/path tracking.
 loop = ensure[ensure.index('for (Location location : locationResult.getLocations())'):]
@@ -81,31 +81,31 @@ class Main {
         p.latestRecenterLocation = null;
         CallbackContext timeout = new CallbackContext();
         p.startMoveToCurrentLocation(timeout); p.subscriber.ready(); p.locationWaitHandler.fire();
-        check(timeout.errors == 1 && timeout.message.contains("15 seconds"));
+        check(timeout.errors == 1 && timeout.message.equals("MAPBOX_LOCATION_TIMEOUT"));
         p.fix(); check(timeout.successes == 0);
 
         p.latestRecenterLocation = null;
         CallbackContext failed = new CallbackContext();
-        p.startMoveToCurrentLocation(failed); p.subscriber.failed("Location subscription failed: unavailable");
+        p.startMoveToCurrentLocation(failed); p.subscriber.failed("MAPBOX_LOCATION_SUBSCRIPTION_FAILED");
         p.locationWaitHandler.fire();
-        check(failed.errors == 1 && failed.message.contains("subscription failed"));
+        check(failed.errors == 1 && failed.message.equals("MAPBOX_LOCATION_SUBSCRIPTION_FAILED"));
 
         CallbackContext old = new CallbackContext(), next = new CallbackContext();
         p.startMoveToCurrentLocation(old); LocationStartCallback stale = p.subscriber;
         p.startMoveToCurrentLocation(next); stale.failed("old failure");
-        check(old.errors == 1 && old.message.contains("superseded"));
+        check(old.errors == 1 && old.message.equals("MAPBOX_LOCATION_REQUEST_SUPERSEDED"));
         check(next.errors == 0); p.subscriber.ready(); p.fix();
         check(next.successes == 1 && old.successes == 0);
 
         p.latestRecenterLocation = null;
         CallbackContext closed = new CallbackContext();
         p.startMoveToCurrentLocation(closed); stale = p.subscriber;
-        p.sessionGeneration++; closed.error("Map closed; operation cancelled.");
+        p.sessionGeneration++; closed.error("MAPBOX_OPERATION_CANCELLED");
         p.cancelMoveToCurrentLocation(); stale.ready(); stale.failed("late"); p.locationWaitHandler.fire();
         check(closed.errors == 1 && closed.successes == 0);
 
         CallbackContext permission = new CallbackContext();
-        p.serviceProblem = "Location permission is not granted.";
+        p.serviceProblem = "MAPBOX_LOCATION_PERMISSION_DENIED";
         p.startMoveToCurrentLocation(permission);
         check(permission.errors == 1 && p.locationWaitHandler.work.isEmpty());
         System.out.println("Shared recenter wait and cancellation checks passed");

@@ -85,10 +85,10 @@ class Main {
         l.nanos = 1;
         p.updateInitialUserLocation(l);
         check(p.shows == 1);
-        check(p.recenterLocationProblem(l).contains("older than"));
-        check(p.recenterLocationProblem(null).contains("No location fix"));
+        check(p.recenterLocationProblem(l).equals("MAPBOX_LOCATION_FIX_INVALID"));
+        check(p.recenterLocationProblem(null).equals("MAPBOX_LOCATION_FIX_INVALID"));
         l.nanos = 100_000_000_001L;
-        check(p.recenterLocationProblem(l).contains("future"));
+        check(p.recenterLocationProblem(l).equals("MAPBOX_LOCATION_FIX_INVALID"));
         l.nanos = 100_000_000_000L;
         l.accuracy = -1; check(!p.isUsableRecenterLocation(l));
         l.accuracy = Float.NaN; check(!p.isUsableRecenterLocation(l));

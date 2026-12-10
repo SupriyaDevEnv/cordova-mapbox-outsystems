@@ -294,7 +294,7 @@ test('iOS uses native pixels and the shared 256-region budget, then clears dismi
 test('a late initialization callback cannot start observers after close', async () => {
   const h = host(); const b = bridge(h, false);
   const initializing = b.api.initialize({ behindWebView: true });
-  const rejected = assert.rejects(initializing, /cancelled/);
+  const rejected = assert.rejects(initializing, /MAPBOX_OPERATION_CANCELLED/);
   await b.api.close(); b.finish(); await rejected;
   assert.equal(h.observers.length, 0);
   assert.deepEqual(b.calls.map(c => c.action), ['initialize', 'close']);
