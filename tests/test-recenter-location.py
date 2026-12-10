@@ -19,7 +19,9 @@ predicate = '\n'.join(method(signature) for signature in (
     '    private void updateInitialUserLocation('))
 
 # Integration guard checks accompany the executable predicate cases.
-assert source.index('latestRecenterLocation = new Location(location);') < source.index('// Pin the puck while')
+stream = method('    private void ensureLocationUpdates(')
+# The filter sees every fix first; the raw fix then only feeds recentering.
+assert stream.index('handleFilteredLocation(location);') < stream.index('latestRecenterLocation = new Location(location);')
 stop = method('    private void stopSharedLocationUpdates(')
 assert 'latestRecenterLocation = null;' in stop
 move = source[source.index('private void startMoveToCurrentLocation('):source.index('private String getAccuracyLabel(')]
@@ -27,10 +29,9 @@ assert 'generation != sessionGeneration || moveToCurrentLocationCallback != call
 assert 'ensureLocationUpdates(' in move
 assert 'runRecenterAnimation(' in move
 assert 'final boolean applyZoom = moveToCurrentLocationZoomSet;' in move
-tracking = source[source.index('private void startUserTracking('):source.index('private void stopUserTracking(')]
-coarse = tracking[tracking.index('// One stream supplies'):tracking.index('// 2. Validate coordinates')]
+coarse = stream[stream.index('// Recentering uses its own'):]
 assert 'updateInitialUserLocation(location)' in coarse and 'continue;' in coarse
-assert 'updateMovementHistory' not in coarse and 'pathPoints.add' not in coarse
+assert 'pathPoints.add' not in coarse and 'recordPathPoint' not in coarse
 assert 'updateInitialUserLocation(location);' in move
 print('Recenter and initial puck source integration checks passed', flush=True)
 
@@ -46,14 +47,12 @@ class Location {
     double getLongitude() { return longitude; }
     long getElapsedRealtimeNanos() { return nanos; }
 }
-class Provider {
-    int updates = 0;
-    void updateLocation(Location l) { updates++; }
-}
+class Provider { }
 class Main {
     boolean isUserLocationEnabled = true;
-    Object smoothedTrackingPoint = null;
     Provider smoothedLocationProvider = new Provider();
+    int shows = 0;
+    void showFilteredUserLocation() { shows++; }
     float currentLocationAccuracy;
     String currentLocationAccuracyLabel;
     String getAccuracyLabel(float a) { return a > 25 ? "Low" : "Accurate"; }
@@ -75,20 +74,17 @@ class Main {
         l.accuracy = 25; check(p.isUsableRecenterLocation(l));
         l.accuracy = 26; check(p.isUsableRecenterLocation(l));
         l.accuracy = 1500; check(p.isUsableRecenterLocation(l));
+        // A raw fix only records its accuracy and refreshes the dot from the filter.
         p.updateInitialUserLocation(l);
-        check(p.smoothedLocationProvider.updates == 1);
+        check(p.shows == 1);
         check(p.currentLocationAccuracy == 1500);
-        p.smoothedTrackingPoint = new Object();
-        p.updateInitialUserLocation(l);
-        check(p.smoothedLocationProvider.updates == 1);
-        p.smoothedTrackingPoint = null;
         p.isUserLocationEnabled = false;
         p.updateInitialUserLocation(l);
-        check(p.smoothedLocationProvider.updates == 1);
+        check(p.shows == 1);
         p.isUserLocationEnabled = true;
         l.nanos = 1;
         p.updateInitialUserLocation(l);
-        check(p.smoothedLocationProvider.updates == 1);
+        check(p.shows == 1);
         check(p.recenterLocationProblem(l).contains("older than"));
         check(p.recenterLocationProblem(null).contains("No location fix"));
         l.nanos = 100_000_000_001L;

@@ -5,6 +5,7 @@ import Security
 import CoreLocation
 import UIKit
 import WebKit
+import Combine
 import MapboxMaps
 import Turf
 
@@ -143,7 +144,16 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private var isDeviceHeadingEnabled = false
     private var isHeadingFollowModeEnabled = false
     private var trackingStatusCallbackId: String?
-    private var lastUserTrackingUpdate: TimeInterval = 0
+    /// One jitter filter for the whole map session: the dot, camera, path and JS all read it.
+    let locationFilter = LocationJitterFilter()
+    private let filteredPuckLocations = CurrentValueSubject<[Location], Never>([])
+    private var puckDataModel: LocationDataModel?
+    private var puckHeadingProvider: AppleLocationProvider?
+    /// The filtered position shown by the dot and followed by the camera.
+    private(set) var filteredDisplayCoordinate: CLLocationCoordinate2D?
+    private(set) var lastFilteredSpeed: Double = 0
+    private(set) var lastFixMoving = false
+    private let trackingCameraAnimationDuration: TimeInterval = 0.25
     private var lastKeepCallbackOfflineTs: TimeInterval = 0
     private var lastKeepCallbackWaypointTs: TimeInterval = 0
     private var lastKeepCallbackMarkerTs: TimeInterval = 0
@@ -789,9 +799,15 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             self.requestLocationAuthorizationIfNeeded()
+            self.installFilteredPuck(on: mapView)
             mapView.location.options.puckType = .puck2D()
             mapView.location.options.puckBearingEnabled = true
             self.isUserLocationEnabled = true
+            // The dot is fed by the jitter filter, so it needs fixes even without tracking.
+            self.headingLocationManager?.startUpdatingLocation()
+            if let display = self.filteredDisplayCoordinate {
+                self.publishFilteredPuck(display)
+            }
             self.fireTrackingStatusChanged()
             self.sendSuccess(command)
         }
@@ -868,6 +884,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 return
             }
 
+            guard self.applyTrackingProfile(options, command) else { return }
             self.startUserTracking(command)
         }
     }
@@ -898,8 +915,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         isUserTrackingEnabled = false
         isCameraFollowingUser = false
         fireTrackingStatusChanged()
-        headingLocationManager?.stopUpdatingLocation()
-        lastUserTrackingUpdate = 0
+        // The dot keeps its stream while user location is shown; the filter keeps its
+        // position so the dot does not jump when tracking restarts.
+        if !isUserLocationEnabled {
+            headingLocationManager?.stopUpdatingLocation()
+        }
     }
 
     private(set) var isRecenterAnimating = false
@@ -952,6 +972,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             manager.delegate = self
             manager.headingFilter = 1
             manager.desiredAccuracy = kCLLocationAccuracyBest
+            // Every fix is wanted: the jitter filter decides what counts as movement, and
+            // a distance filter would starve it (and the "lost" GPS status) while still.
+            manager.distanceFilter = kCLDistanceFilterNone
+            manager.activityType = Self.activityType(for: locationFilter.profile)
+            // A recording must not stop by itself when the user pauses for a while.
+            manager.pausesLocationUpdatesAutomatically = false
             headingLocationManager = manager
         }
 
@@ -999,38 +1025,171 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard manager === headingLocationManager else { return }
-        guard let location = locations.last else {
-            return
+        for location in locations {
+            handleFilteredLocation(location)
         }
+    }
 
-        guard isUserTrackingEnabled else {
-            return
-        }
+    /// Milliseconds on the clock CLLocation timestamps use.
+    func locationNowMs() -> Int64 {
+        Int64((Date().timeIntervalSince1970 * 1000).rounded())
+    }
 
-        let now = Date().timeIntervalSince1970
-        if now - lastUserTrackingUpdate < 0.5 {
-            return
-        }
+    /// Runs one fix through the jitter filter and moves the dot, camera and path from the
+    /// result. Every location manager may feed it: a fix seen twice is ignored by its time.
+    func handleFilteredLocation(_ location: CLLocation) {
+        let fix = LocationJitterFilter.Fix(
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            accuracy: location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : .nan,
+            speed: location.speed >= 0 ? location.speed : .nan,
+            speedAccuracy: location.speedAccuracy >= 0 ? location.speedAccuracy : .nan,
+            timeMs: Int64((location.timestamp.timeIntervalSince1970 * 1000).rounded())
+        )
+        let result = locationFilter.process(fix, nowMs: locationNowMs())
+        lastFilteredSpeed = result.speedMps
+        lastFixMoving = result.moving
+#if DEBUG
+        NSLog("MapboxLocation %@ acc=%.1f speed=%.2f moving=%ld record=%ld segment=%ld profile=%@",
+              result.decision.rawValue, location.horizontalAccuracy, location.speed,
+              result.moving ? 1 : 0, result.record ? 1 : 0, result.startSegment ? 1 : 0,
+              locationFilter.profile.name)
+#endif
 
-        lastUserTrackingUpdate = now
-        let coordinate = location.coordinate
-
-        runForSession {
-            guard self.isTrackingLocationManager(manager) else { return }
-            if self.isCameraFollowingUser && !self.isRecenterAnimating {
-                self.mapView?.mapboxMap.setCamera(to: CameraOptions(center: coordinate))
+        if result.moveDisplay {
+            let display = CLLocationCoordinate2D(latitude: result.displayLatitude, longitude: result.displayLongitude)
+            filteredDisplayCoordinate = display
+            publishFilteredPuck(display)
+            runForSession {
+                guard self.isUserTrackingEnabled, self.isCameraFollowingUser, !self.isRecenterAnimating,
+                      let mapView = self.mapView else { return }
+                mapView.camera.ease(
+                    to: CameraOptions(center: display),
+                    duration: self.trackingCameraAnimationDuration
+                )
             }
+        }
 
-            if self.isPathTrackingActive && !self.isPathTrackingPaused {
-                guard self.pathPoints.count < MapboxSecurity.maxPoints else {
-                    self.stopUserTracking()
-                    return // Keep the recording available to stopPathTracking().
-                }
-                self.pathPoints.append(coordinate)
-                self.currentSegment.append(coordinate)
-                self.updatePathAnnotation()
+        if result.record {
+            let coordinate = CLLocationCoordinate2D(latitude: result.recordLatitude, longitude: result.recordLongitude)
+            let startSegment = result.startSegment
+            runForSession {
+                guard self.isUserTrackingEnabled else { return }
+                self.recordPathPoint(coordinate, startSegment: startSegment)
             }
         }
+    }
+
+    /// Puts the filtered position on the dot. Raw fixes never reach it directly.
+    func publishFilteredPuck(_ coordinate: CLLocationCoordinate2D) {
+        guard isUserLocationEnabled else { return }
+        filteredPuckLocations.send([Location(coordinate: coordinate)])
+    }
+
+    /// Feeds the dot from the jitter filter instead of raw Core Location fixes. The compass
+    /// heading still comes from Mapbox's own provider, turned for the screen orientation as
+    /// Mapbox does for its default data.
+    private func installFilteredPuck(on mapView: MapView) {
+        if let model = puckDataModel, mapView.location.dataModel === model { return }
+        let headingProvider = AppleLocationProvider()
+        let heading = headingProvider.onHeadingUpdate.map { [weak mapView] heading -> Heading in
+            let orientation = mapView?.window?.windowScene?.interfaceOrientation ?? .portrait
+            let adjustment: CLLocationDirection
+            switch orientation {
+            case .portraitUpsideDown: adjustment = 180
+            case .landscapeLeft: adjustment = -90
+            case .landscapeRight: adjustment = 90
+            default: adjustment = 0
+            }
+            var direction = (heading.direction + adjustment).truncatingRemainder(dividingBy: 360)
+            if direction < 0 { direction += 360 }
+            return Heading(direction: direction, accuracy: heading.accuracy)
+        }
+        let model = LocationDataModel(
+            location: filteredPuckLocations.filter { !$0.isEmpty }.eraseToAnyPublisher(),
+            heading: heading.eraseToAnyPublisher()
+        )
+        puckHeadingProvider = headingProvider
+        puckDataModel = model
+        mapView.location.dataModel = model
+    }
+
+    private func resetLocationFilter() {
+        locationFilter.reset()
+        locationFilter.setProfile(LocationJitterFilter.walking)
+        filteredDisplayCoordinate = nil
+        lastFilteredSpeed = 0
+        lastFixMoving = false
+        filteredPuckLocations.send([])
+        puckDataModel = nil
+        puckHeadingProvider = nil
+    }
+
+    /// Reads the optional trackingProfile ("walking", "cycling" or "driving") and applies its
+    /// thresholds. Absent keeps the current profile; anything else is an error.
+    func applyTrackingProfile(_ options: [String: Any], _ command: CDVInvokedUrlCommand) -> Bool {
+        guard let value = options["trackingProfile"], !(value is NSNull) else { return true }
+        guard let name = value as? String, LocationJitterFilter.isKnownProfile(name) else {
+            sendError("Invalid trackingProfile: use \"walking\", \"cycling\" or \"driving\".", command)
+            return false
+        }
+        locationFilter.setProfile(LocationJitterFilter.profile(named: name))
+        headingLocationManager?.activityType = Self.activityType(for: locationFilter.profile)
+        return true
+    }
+
+    static func activityType(for profile: LocationJitterFilter.Profile) -> CLActivityType {
+        if profile.name == LocationJitterFilter.driving.name { return .automotiveNavigation }
+        if profile.name == LocationJitterFilter.cycling.name { return .otherNavigation }
+        return .fitness
+    }
+
+    /// Adds one filtered point to the live path, starting a new segment after a GPS gap.
+    private func recordPathPoint(_ coordinate: CLLocationCoordinate2D, startSegment: Bool) {
+        guard isPathTrackingActive, !isPathTrackingPaused else { return }
+        guard pathPoints.count < MapboxSecurity.maxPoints else {
+            stopUserTracking()
+            return // Keep the recording available to stopPathTracking().
+        }
+        if startSegment {
+            startNewPathSegment()
+        }
+        pathPoints.append(coordinate)
+        currentSegment.append(coordinate)
+        updatePathAnnotation()
+    }
+
+    /// Ends the live segment and opens a new one, exactly as pause followed by continue
+    /// does, so a GPS gap is drawn as a break instead of a straight line through buildings.
+    private func startNewPathSegment() {
+        guard !currentSegment.isEmpty else { return }
+        if let annotation = currentSegmentAnnotation {
+            pathAnnotations.append(annotation)
+            currentSegmentAnnotation = nil
+        }
+        pathSegments.append(currentSegment)
+        currentSegment.removeAll()
+    }
+
+    /// Starts a new or resumed segment at the user's last trusted position, if it is recent.
+    private func seedPathSegment() {
+        guard currentSegment.isEmpty, pathPoints.count < MapboxSecurity.maxPoints,
+              let seed = locationFilter.seedPoint(nowMs: locationNowMs()) else { return }
+        let coordinate = CLLocationCoordinate2D(latitude: seed.latitude, longitude: seed.longitude)
+        pathPoints.append(coordinate)
+        currentSegment.append(coordinate)
+        updatePathAnnotation()
+    }
+
+    /// Adds the user's real end point when recording pauses or stops, if it was not recorded yet.
+    private func appendPathFinishPoint() {
+        guard !currentSegment.isEmpty, pathPoints.count < MapboxSecurity.maxPoints,
+              let end = locationFilter.finishPoint() else { return }
+        locationFilter.markFinishRecorded()
+        let coordinate = CLLocationCoordinate2D(latitude: end.latitude, longitude: end.longitude)
+        pathPoints.append(coordinate)
+        currentSegment.append(coordinate)
+        updatePathAnnotation()
     }
 
     func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool {
@@ -1400,6 +1559,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
             guard self.validInput(options, command) else { return }
+            guard self.applyTrackingProfile(options, command) else { return }
             self.isPathTrackingActive = true
             self.isPathTrackingPaused = false
             self.isPathVisible = true
@@ -1417,6 +1577,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.pathLineOpacity = self.lineOpacityOption(options["lineOpacity"])
 
             if self.boolOption(options["trackCamera"], defaultValue: true) {
+                // Start at the user's current position, even if they are standing still.
+                self.seedPathSegment()
                 self.startUserTracking(command)
             } else {
                 self.sendSuccess(["status": "started"], command)
@@ -1434,6 +1596,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             let wasPaused = self.isPathTrackingPaused
+            if !wasPaused && self.isUserTrackingEnabled {
+                self.appendPathFinishPoint()
+            }
             self.isPathTrackingActive = false
             self.isPathTrackingPaused = false
             let now = Date().timeIntervalSince1970
@@ -1502,6 +1667,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 return
             }
 
+            if self.isUserTrackingEnabled {
+                self.appendPathFinishPoint()
+            }
             self.isPathTrackingPaused = true
             self.pathPauseStart = Date().timeIntervalSince1970
 
@@ -1542,6 +1710,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.pathPausedTotal += Date().timeIntervalSince1970 - self.pathPauseStart
             self.pathPauseStart = 0
             self.currentSegment.removeAll()
+            if self.isUserTrackingEnabled {
+                self.seedPathSegment()
+            }
 
             self.sendSuccess([
                 "status": "continued",
@@ -3750,6 +3921,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         headingLocationManager = nil
         stopHeadingFollowMode()
         stopUserTracking()
+        resetLocationFilter()
         annotations?.annotations.removeAll()
         clearBoundariesInternal()
         clearBoundaryDrawingInternal()

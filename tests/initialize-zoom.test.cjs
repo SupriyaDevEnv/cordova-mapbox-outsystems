@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+// initialize sends a token-free copy of the options built inside the vm sandbox, so
+// compare its contents in this realm rather than its identity or prototype.
 function bridge() {
   const calls = [];
   const context = {
@@ -24,7 +26,7 @@ test('initialize preserves absent, null, and undefined bounds without inserting 
   for (const options of [undefined, {}, { minZoom: null }, { maxZoom: null },
     { minZoom: null, maxZoom: null }, { minZoom: undefined, maxZoom: undefined }]) {
     await api.initialize(options);
-    if (options) assert.equal(calls.at(-1).args[0], options);
+    if (options) assert.deepEqual({ ...calls.at(-1).args[0] }, options);
     else assert.deepEqual(Object.keys(calls.at(-1).args[0]), []);
   }
 });
@@ -36,7 +38,7 @@ test('initialize forwards one-sided, fractional, equal, and endpoint bounds unch
     { minZoom: null, maxZoom: 0 }, { minZoom: 18.25, maxZoom: undefined }]) {
     await api.initialize(options);
     assert.equal(calls.at(-1).action, 'initialize');
-    assert.equal(calls.at(-1).args[0], options);
+    assert.deepEqual({ ...calls.at(-1).args[0] }, options);
   }
 });
 
@@ -59,7 +61,7 @@ test('reinitializing without bounds does not retain previous options', async () 
   const { api, calls } = bridge();
   await api.initialize({ minZoom: 18, maxZoom: 20 });
   await api.initialize({ zoom: 12 });
-  assert.deepEqual(calls[1].args[0], { zoom: 12 });
+  assert.deepEqual({ ...calls[1].args[0] }, { zoom: 12 });
 });
 
 test('offline limits and defaults are unchanged', async () => {

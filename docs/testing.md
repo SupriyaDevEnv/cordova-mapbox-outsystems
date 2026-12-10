@@ -33,6 +33,20 @@ Add two markers (including an image marker), click both, remove one while its im
 
 Load about 100 Waypoint markers with camera photos in one `loadMarkers` call. All pins should appear at once and photos fill in over the next seconds while the map stays usable. Remove one marker and clear the map while photos are still filling in: removed markers must not come back.
 
+## GPS jitter and path quality
+
+Automated: `LocationJitterFilterTest.java` and `location-filter-main.swift` run both platforms' filters against the same cases in `tests/fixtures/location-scenarios.txt`, `test-location-filter-wiring.py` runs the Android dot/path wiring, and `location-filter.test.cjs` (in `npm test`) keeps the two platforms' thresholds and payload fields identical. To add a case, write `=> ?` in the fixture and run the Java test with `--print`.
+
+On at least one low-end Android phone and one iPhone, with `onLocationAccuracyChanged` showing `speed` and `gpsStatus`, and the decision log on (see README, GPS jitter filtering):
+
+1. **Sitting still indoors, 5 minutes**, tracking and path recording on: the dot stays put, `speed` stays 0, and `stopPathTracking` returns one point.
+2. **Slow walk** along a corridor or around a room: the path follows with points every few metres and no zig-zag.
+3. **Walk with sharp 90° turns**: corners are kept to within one step.
+4. **Basement, underpass or lift** for more than 15 s mid-walk: the path breaks into a new segment instead of a straight line, and `gpsStatus` goes `"lost"`, then back to `"good"`.
+5. **Cold start**: switch location off and on, open the map and start recording at once. The dot settles without bouncing, and recording starts from the first good fix.
+6. **Approximate location** (Android "Approximate", iOS Precise Location off): events report `approximate: true`.
+7. **Driving** with `trackingProfile: "driving"`: one continuous segment. With `"walking"`, expect short segments.
+
 ## Long path recordings
 
 Record for 30 minutes or more (or simulate over 1,000 GPS fixes). The line must stay continuous across the 500-point pieces, the map must not get slower, and hide/show, pause/continue and stop must show the whole line.

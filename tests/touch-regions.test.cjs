@@ -359,7 +359,8 @@ for (const platform of ['android', 'ios']) {
     const original = { ...options };
     await b.api.initialize(options);
     assert.deepEqual(options, original);
-    assert.deepEqual(b.calls[0].args[0], original);
+    // The native call gets a sandbox-realm copy; compare its contents.
+    assert.deepEqual({ ...b.calls[0].args[0] }, original);
     assert.equal(h.doc.selector, '.map-control-btn');
     assert.deepEqual(b.calls.at(-1).args[0], [{ x: 40, y: 60, width: 80, height: 80 }]);
     // The fullscreen layout must not steal gestures in the open map area.

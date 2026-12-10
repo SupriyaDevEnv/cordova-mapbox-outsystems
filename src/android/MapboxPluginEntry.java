@@ -24,6 +24,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.Granularity;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationResult;
@@ -134,9 +135,6 @@ public class MapboxPluginEntry extends CordovaPlugin {
     private static final float MODERATE_METERS = 30f;
     private static final float LOW_METERS = 100f;
 
-private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 25.0f;
-    private static final float MAX_REASONABLE_SPEED_MPS = 15.0f;
-
     private static final long CAMERA_FOLLOW_INTERVAL_MS = 250L;
     private static final long CAMERA_FOLLOW_DURATION_MS = 200L;
     private static final long RECENTER_ANIMATION_DURATION_MS = 1500L;
@@ -144,29 +142,11 @@ private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 25.0f;
     private static final String LEGACY_CREDENTIAL_PREFS = "mapbox_secure_prefs";
     private static final double MAX_LINE_WIDTH = 50.0;
 
-    private static final int MOVEMENT_STATE_STATIONARY = 0;
-    private static final int MOVEMENT_STATE_SLOW = 1;
-    private static final int MOVEMENT_STATE_WALKING = 2;
-
-    private static final float MOVEMENT_V_STATIONARY_MPS = 0.35f;
-    private static final float MOVEMENT_V_SLOW_MPS = 1.2f;
-    private static final float MOVEMENT_CLUSTER_RADIUS_STATIONARY_METERS = 3.0f;
-    private static final int MOVEMENT_HISTORY_SIZE = 8;
-    private static final long MOVEMENT_HISTORY_MAX_AGE_MS = 15000L;
-    private static final int MOVEMENT_STATE_PERSIST_FIXES = 3;
-
-    private static final float MOVEMENT_SPEED_CONSISTENCY_MPS = 1.5f;
-    private static final float MOVEMENT_ACCURACY_SUSPECT_METERS = 12.0f;
-
-    private static final int MOVEMENT_STATIONARY_ENTER_FIXES = 4;
-    private static final float MOVEMENT_STATIONARY_ENTER_ACCURACY_METERS = 10.0f;
-    private static final float MOVEMENT_STATIONARY_ENTER_DISPLACEMENT_METERS = 1.5f;
-    private static final int MOVEMENT_STATIONARY_EXIT_FIXES_SLOW = 2;
-    private static final int MOVEMENT_STATIONARY_EXIT_FIXES_WALKING = 1;
-
-    private static final double SMOOTHING_ALPHA_STATIONARY = 0.15;
-    private static final double SMOOTHING_ALPHA_SLOW = 0.5;
-    private static final double SMOOTHING_ALPHA_WALKING = 0.95;
+    // GPS jitter filtering lives in LocationJitterFilter; this tag turns on its per-fix log:
+    //   adb shell setprop log.tag.MapboxLocation DEBUG
+    private static final String LOCATION_LOG_TAG = "MapboxLocation";
+    /** How often the "lost" GPS status is checked while no fixes arrive. */
+    private static final long GPS_STATUS_CHECK_MS = 5_000L;
 
     private volatile long sessionGeneration = 0;
     private MapView mapView;
@@ -215,13 +195,16 @@ private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 25.0f;
     private double lastHeadingBearing = -1.0;
     private long lastHeadingUpdateMs = 0L;
     private LocationManager locationManager;
-    private long lastUserTrackingUpdateMs = 0L;
-    private Location lastAcceptedTrackingLocation = null;
     private Location latestRecenterLocation = null;
+    /** The filtered position shown by the dot and followed by the camera. */
     private Point smoothedTrackingPoint = null;
-    private int movementState = MOVEMENT_STATE_STATIONARY;
-    private int movementStateAgreement = 0;
-    private final List<Location> movementHistory = new ArrayList<>();
+    /** One filter for the whole map session: the dot, camera, path and JS all read it. */
+    private final LocationJitterFilter locationFilter = new LocationJitterFilter();
+    private Location lastRawLocation = null;
+    private double lastFilteredSpeedMps = 0.0;
+    private boolean lastFixMoving = false;
+    private String lastReportedGpsStatus = null;
+    private Runnable gpsStatusCheck = null;
     private final Handler cameraFollowHandler =
         new Handler(Looper.getMainLooper());
     private Runnable cameraFollowRunnable;
@@ -564,6 +547,15 @@ private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 25.0f;
                 return true;
             case "inspectStyleStructure":
                 inspectStyleStructure(callbackContext);
+                return true;
+            case "setLayerVisibility":
+                setLayerVisibility(options, callbackContext);
+                return true;
+            case "setLayerGroupVisibility":
+                setLayerGroupVisibility(options, callbackContext);
+                return true;
+            case "getLayersByGroup":
+                getLayersByGroup(options, callbackContext);
                 return true;
             case "ToggleOverlays":
                 ToggleOverlays(options, callbackContext);
@@ -1329,6 +1321,7 @@ gestures.addOnMoveListener(moveGestureListener);
             ensureLocationUpdates(new LocationStartCallback() {
                 public void ready() {
                     updateInitialUserLocation(latestRecenterLocation);
+                    showFilteredUserLocation();
                     fireTrackingStatusChanged();
                     callback.success();
                 }
@@ -1506,15 +1499,6 @@ gestures.addOnMoveListener(moveGestureListener);
         return (to - from + 540.0) % 360.0 - 180.0;
     }
 
-    private double calculateDistanceMeters(
-        double lat1, double lon1,
-        double lat2, double lon2
-    ) {
-        float[] results = new float[1];
-        Location.distanceBetween(lat1, lon1, lat2, lon2, results);
-        return results[0];
-    }
-
     private void setUserTrackingEnabled(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
@@ -1529,260 +1513,142 @@ gestures.addOnMoveListener(moveGestureListener);
                 return;
             }
 
+            if (!applyTrackingProfile(options, callback)) return;
             startUserTracking(callback);
         });
     }
 
-    private void updateMovementHistory(Location location) {
-        movementHistory.add(new Location(location));
-        while (movementHistory.size() > MOVEMENT_HISTORY_SIZE) {
-            movementHistory.remove(0);
+    /**
+     * Reads the optional trackingProfile ("walking", "cycling" or "driving") and applies
+     * its thresholds. Absent keeps the current profile; anything else is an error.
+     */
+    private boolean applyTrackingProfile(JSONObject options, CallbackContext callback) {
+        if (options == null || !options.has("trackingProfile") || options.isNull("trackingProfile")) {
+            return true;
         }
-        long newestTime =
-            movementHistory.get(movementHistory.size() - 1).getTime();
-        while (movementHistory.size() > 1
-                && newestTime - movementHistory.get(0).getTime()
-                    > MOVEMENT_HISTORY_MAX_AGE_MS) {
-            movementHistory.remove(0);
+        String name = options.optString("trackingProfile", "");
+        if (!LocationJitterFilter.isKnownProfile(name)) {
+            callback.error("Invalid trackingProfile: use \"walking\", \"cycling\" or \"driving\".");
+            return false;
         }
+        locationFilter.setProfile(LocationJitterFilter.profileNamed(name));
+        return true;
     }
 
-    private float computeWindowDisplacementRateMps() {
-        if (movementHistory.size() < 2) {
-            return 0.0f;
+    /** Milliseconds on the clock fixes are stamped with (time since boot, never adjusted). */
+    private static long elapsedNowMs() {
+        return android.os.SystemClock.elapsedRealtimeNanos() / 1_000_000L;
+    }
+
+    private static LocationJitterFilter.Fix toFilterFix(Location location) {
+        double speed = location.hasSpeed() ? location.getSpeed() : Double.NaN;
+        double speedAccuracy = Double.NaN;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasSpeedAccuracy()) {
+            speedAccuracy = location.getSpeedAccuracyMetersPerSecond();
         }
-        Location oldest = movementHistory.get(0);
-        Location newest =
-            movementHistory.get(movementHistory.size() - 1);
-        double distance = calculateDistanceMeters(
-            oldest.getLatitude(),
-            oldest.getLongitude(),
-            newest.getLatitude(),
-            newest.getLongitude()
+        return new LocationJitterFilter.Fix(
+            location.getLatitude(),
+            location.getLongitude(),
+            location.hasAccuracy() ? location.getAccuracy() : Double.NaN,
+            speed,
+            speedAccuracy,
+            location.getElapsedRealtimeNanos() / 1_000_000L
         );
-        long elapsedMs = newest.getTime() - oldest.getTime();
-        if (elapsedMs <= 0) {
-            return 0.0f;
-        }
-        return (float) (distance / (elapsedMs / 1000.0));
     }
 
-    private float computeClusterRadiusMeters() {
-        if (movementHistory.isEmpty()) {
-            return 0.0f;
-        }
-        double meanLat = 0.0;
-        double meanLon = 0.0;
-        for (Location fix : movementHistory) {
-            meanLat += fix.getLatitude();
-            meanLon += fix.getLongitude();
-        }
-        meanLat /= movementHistory.size();
-        meanLon /= movementHistory.size();
+    /** Runs one fix through the filter and moves the dot, camera target and path from the result. */
+    private void handleFilteredLocation(Location location) {
+        lastRawLocation = new Location(location);
+        LocationJitterFilter.Result filtered = locationFilter.process(toFilterFix(location), elapsedNowMs());
+        lastFilteredSpeedMps = filtered.speedMps;
+        lastFixMoving = filtered.moving;
 
-        float maxRadius = 0.0f;
-        for (Location fix : movementHistory) {
-            float radius = (float) calculateDistanceMeters(
-                meanLat,
-                meanLon,
-                fix.getLatitude(),
-                fix.getLongitude()
-            );
-            if (radius > maxRadius) {
-                maxRadius = radius;
-            }
+        if (Log.isLoggable(LOCATION_LOG_TAG, Log.DEBUG)) {
+            Log.d(LOCATION_LOG_TAG, String.format(java.util.Locale.US,
+                "%s acc=%.1f speed=%s moving=%b record=%b segment=%b profile=%s",
+                filtered.decision.code,
+                location.hasAccuracy() ? location.getAccuracy() : -1f,
+                location.hasSpeed() ? String.format(java.util.Locale.US, "%.2f", location.getSpeed()) : "-",
+                filtered.moving, filtered.record, filtered.startSegment,
+                locationFilter.profile().name));
         }
-        return maxRadius;
-    }
 
-    private String movementStateName(int state) {
-        switch (state) {
-            case MOVEMENT_STATE_SLOW:
-                return "SLOW";
-            case MOVEMENT_STATE_WALKING:
-                return "WALKING";
-            default:
-                return "STATIONARY";
+        if (filtered.moveDisplay) {
+            smoothedTrackingPoint = Point.fromLngLat(filtered.displayLongitude, filtered.displayLatitude);
+            showFilteredUserLocation();
+        }
+        if (filtered.record) {
+            recordPathPoint(filtered.recordLatitude, filtered.recordLongitude, filtered.startSegment);
         }
     }
 
-    private int classifyMovementState(
-        Location location,
-        double displacementMeters,
-        long fixTimeDiffMs
-    ) {
-        boolean hasReportedSpeed = location.hasSpeed();
-        float reportedSpeed =
-            hasReportedSpeed ? location.getSpeed() : 0.0f;
-
-        float calculatedSpeed = 0.0f;
-        if (lastAcceptedTrackingLocation != null && fixTimeDiffMs > 0) {
-            calculatedSpeed = (float) (displacementMeters
-                / (fixTimeDiffMs / 1000.0));
-        }
-
-        float effectiveMotion;
-        if (lastAcceptedTrackingLocation == null) {
-            effectiveMotion = hasReportedSpeed
-                ? reportedSpeed
-                : computeWindowDisplacementRateMps();
-        } else if (hasReportedSpeed) {
-            if (Math.abs(calculatedSpeed - reportedSpeed)
-                    > MOVEMENT_SPEED_CONSISTENCY_MPS) {
-                // Signals disagree: trust doppler-based reported speed
-                effectiveMotion = reportedSpeed;
-            } else {
-                effectiveMotion = Math.max(
-                    reportedSpeed,
-                    calculatedSpeed
-                );
-            }
-        } else if (fixTimeDiffMs > 0) {
-            effectiveMotion = calculatedSpeed;
-        } else {
-            effectiveMotion = computeWindowDisplacementRateMps();
-        }
-
-        // Poor accuracy: do not let position-derived speed reach WALKING
-        if (location.hasAccuracy()
-                && location.getAccuracy()
-                    > MOVEMENT_ACCURACY_SUSPECT_METERS
-                && effectiveMotion >= MOVEMENT_V_SLOW_MPS) {
-            effectiveMotion = MOVEMENT_V_SLOW_MPS;
-        }
-
-        if (effectiveMotion < MOVEMENT_V_STATIONARY_MPS
-                && (location.hasSpeed()
-                    || computeClusterRadiusMeters()
-                        < MOVEMENT_CLUSTER_RADIUS_STATIONARY_METERS)) {
-            return MOVEMENT_STATE_STATIONARY;
-        }
-        if (effectiveMotion < MOVEMENT_V_SLOW_MPS) {
-            return MOVEMENT_STATE_SLOW;
-        }
-        return MOVEMENT_STATE_WALKING;
+    /** Puts the filtered position on the dot. Raw fixes never reach it directly. */
+    private void showFilteredUserLocation() {
+        if (!isUserLocationEnabled || smoothedLocationProvider == null || smoothedTrackingPoint == null) return;
+        final Point point = smoothedTrackingPoint;
+        final SmoothedLocationProvider provider = smoothedLocationProvider;
+        runForSession(() -> {
+            if (mapView != null && smoothedLocationProvider == provider) provider.updateLocation(point);
+        });
     }
 
-    private boolean updateMovementState(
-        Location location,
-        double displacementMeters,
-        long fixTimeDiffMs
-    ) {
-        int candidate =
-            classifyMovementState(
-                location,
-                displacementMeters,
-                fixTimeDiffMs
-            );
-        if (candidate == movementState) {
-            movementStateAgreement = 0;
-            return false;
+    /** Adds one filtered point to the live path, starting a new segment after a GPS gap. */
+    private void recordPathPoint(double latitude, double longitude, boolean startSegment) {
+        if (!isUserTrackingEnabled || !isPathTrackingActive || isPathTrackingPaused) return;
+        if (pathPoints.size() >= MapboxSecurity.MAX_POINTS) {
+            stopUserTracking(); // Keep the recording available to stopPathTracking().
+            return;
         }
-
-        if (candidate == MOVEMENT_STATE_STATIONARY
-                && !meetsStationaryEntryPreconditions(
-                    location,
-                    displacementMeters
-                )) {
-            movementStateAgreement = 0;
-            return false;
-        }
-
-        int requiredFixes = confirmationFixesFor(candidate);
-
-        movementStateAgreement++;
-        if (movementStateAgreement < requiredFixes) {
-            return false;
-        }
-
-        int previousState = movementState;
-        movementState = candidate;
-        int usedFixes = movementStateAgreement;
-        movementStateAgreement = 0;
-
-        boolean releasedFromHold =
-            previousState == MOVEMENT_STATE_STATIONARY
-            && candidate != MOVEMENT_STATE_STATIONARY;
-
-        float calculatedSpeed = 0.0f;
-        if (lastAcceptedTrackingLocation != null && fixTimeDiffMs > 0) {
-            calculatedSpeed = (float) (displacementMeters
-                / (fixTimeDiffMs / 1000.0));
-        }
-
-        Log.d(
-            "MapboxPlugin",
-            "movement state " + movementStateName(previousState)
-                + " -> " + movementStateName(movementState)
-                + " (confirm=" + requiredFixes
-                + " fixes=" + usedFixes
-                + " release=" + releasedFromHold
-                + " speed=" + String.format(
-                    java.util.Locale.US,
-                    "%.2f",
-                    location.hasSpeed()
-                        ? location.getSpeed()
-                        : 0.0f
-                ) + " m/s, calc=" + String.format(
-                    java.util.Locale.US,
-                    "%.2f",
-                    calculatedSpeed
-                ) + " m/s, dt=" + fixTimeDiffMs
-                + " ms, disp=" + String.format(
-                    java.util.Locale.US,
-                    "%.2f",
-                    displacementMeters
-                ) + " m, acc=" + String.format(
-                    java.util.Locale.US,
-                    "%.2f",
-                    location.hasAccuracy()
-                        ? location.getAccuracy()
-                        : -1.0f
-                ) + " m, cluster=" + String.format(
-                    java.util.Locale.US,
-                    "%.2f",
-                    computeClusterRadiusMeters()
-                ) + " m)"
-        );
-
-        return releasedFromHold;
+        if (startSegment) startNewPathSegment();
+        appendPathPoint(Point.fromLngLat(longitude, latitude));
     }
 
-    private int confirmationFixesFor(int candidate) {
-        if (movementState == MOVEMENT_STATE_STATIONARY) {
-            return candidate == MOVEMENT_STATE_WALKING
-                ? MOVEMENT_STATIONARY_EXIT_FIXES_WALKING
-                : MOVEMENT_STATIONARY_EXIT_FIXES_SLOW;
-        }
-        if (candidate == MOVEMENT_STATE_STATIONARY) {
-            return MOVEMENT_STATIONARY_ENTER_FIXES;
-        }
-        return MOVEMENT_STATE_PERSIST_FIXES;
+    private void appendPathPoint(Point point) {
+        if (currentSegment == null) currentSegment = new ArrayList<>();
+        pathPoints.add(point);
+        currentSegment.add(point);
+        runForSession(() -> {
+            if (mapView != null) updatePathAnnotation();
+        });
     }
 
-    private boolean meetsStationaryEntryPreconditions(
-        Location location,
-        double displacementMeters
-    ) {
-        float accuracy =
-            location.hasAccuracy()
-                ? location.getAccuracy()
-                : Float.MAX_VALUE;
-        return accuracy
-                <= MOVEMENT_STATIONARY_ENTER_ACCURACY_METERS
-            && displacementMeters
-                <= MOVEMENT_STATIONARY_ENTER_DISPLACEMENT_METERS;
+    /**
+     * Ends the live segment and opens a new one, exactly as pause followed by continue
+     * does, so a GPS gap is drawn as a break instead of a straight line through buildings.
+     */
+    private void startNewPathSegment() {
+        if (currentSegment == null) {
+            currentSegment = new ArrayList<>();
+            return;
+        }
+        if (currentSegment.isEmpty()) return;
+        if (currentSegmentAnnotation != null) {
+            pathAnnotations.add(currentSegmentAnnotation);
+            currentSegmentAnnotation = null;
+        }
+        pathSegments.add(currentSegment);
+        currentSegment = new ArrayList<>();
     }
 
-    private double smoothingAlphaForState() {
-        switch (movementState) {
-            case MOVEMENT_STATE_SLOW:
-                return SMOOTHING_ALPHA_SLOW;
-            case MOVEMENT_STATE_WALKING:
-                return SMOOTHING_ALPHA_WALKING;
-            default:
-                return SMOOTHING_ALPHA_STATIONARY;
-        }
+    /** Starts a new or resumed segment at the user's last trusted position, if it is recent. */
+    private void seedPathSegment() {
+        double[] seed = locationFilter.seedPoint(elapsedNowMs());
+        if (seed == null || currentSegment == null || !currentSegment.isEmpty()) return;
+        if (pathPoints.size() >= MapboxSecurity.MAX_POINTS) return;
+        appendPathPoint(Point.fromLngLat(seed[1], seed[0]));
+    }
+
+    /** Adds the user's real end point when recording pauses or stops, if it was not recorded yet. */
+    private void appendPathFinishPoint() {
+        if (currentSegment == null || currentSegment.isEmpty()) return;
+        if (pathPoints.size() >= MapboxSecurity.MAX_POINTS) return;
+        double[] end = locationFilter.finishPoint();
+        if (end == null) return;
+        locationFilter.markFinishRecorded();
+        Point point = Point.fromLngLat(end[1], end[0]);
+        pathPoints.add(point);
+        currentSegment.add(point);
+        updatePathAnnotation();
     }
 
     private void startUserTracking(CallbackContext callback) {
@@ -1838,12 +1704,12 @@ gestures.addOnMoveListener(moveGestureListener);
                         continue;
                     }
 
+                    // One filtered stream feeds the dot, the camera, the path and JS.
+                    handleFilteredLocation(location);
                     sendLocationAccuracyUpdate(location);
 
-                    long now = System.currentTimeMillis();
-
-                    // One stream supplies display, recenter and recording. Keep fresh
-                    // approximate fixes for display without admitting them to the path.
+                    // Recentering uses its own, looser rule: any fresh fix, so the button
+                    // still works indoors. It never moves the dot or the path.
                     if (!isUsableRecenterLocation(location)) continue;
                     if (latestRecenterLocation != null && location.getElapsedRealtimeNanos()
                             <= latestRecenterLocation.getElapsedRealtimeNanos()) continue;
@@ -1851,165 +1717,6 @@ gestures.addOnMoveListener(moveGestureListener);
                     updateInitialUserLocation(location);
                     if (moveToCurrentLocationCallback != null) {
                         completeMoveToCurrentLocation(new Location(location));
-                    }
-                    if (!isUserTrackingEnabled
-                            || location.getAccuracy() > MAX_ACCEPTABLE_ACCURACY_METERS) continue;
-
-                    double latitude = location.getLatitude();
-                    double longitude = location.getLongitude();
-
-                    // 2. Validate coordinates
-                    if (!isValidLatitude(latitude)
-                            || !isValidLongitude(longitude)) {
-                        continue;
-                    }
-
-                    // 3. Reject jumps, maintain history, classify movement
-                    double displacementMeters = 0.0;
-                    long fixTimeDiffMs = 0L;
-                    if (lastAcceptedTrackingLocation != null) {
-                        displacementMeters = calculateDistanceMeters(
-                            lastAcceptedTrackingLocation.getLatitude(),
-                            lastAcceptedTrackingLocation.getLongitude(),
-                            latitude,
-                            longitude
-                        );
-                        fixTimeDiffMs =
-                            location.getTime()
-                            - lastAcceptedTrackingLocation.getTime();
-
-                        // Reject unrealistic jumps independently of classification
-                        if (Math.abs(fixTimeDiffMs) > 0) {
-                            float speed = (float) (displacementMeters
-                                / (Math.abs(fixTimeDiffMs) / 1000.0));
-                            if (location.hasSpeed()
-                                    && location.getSpeed() > speed) {
-                                speed = location.getSpeed();
-                            }
-                            if (speed > MAX_REASONABLE_SPEED_MPS) {
-                                continue;
-                            }
-                        }
-                    }
-
-                    updateMovementHistory(location);
-
-                    boolean releasedFromHold =
-                        updateMovementState(
-                            location,
-                            displacementMeters,
-                            fixTimeDiffMs
-                        );
-
-                    if (releasedFromHold) {
-                        movementHistory.clear();
-                        movementHistory.add(new Location(location));
-                    }
-
-                    // Keep a fresh raw fix even while the displayed puck is pinned.
-                    latestRecenterLocation = new Location(location);
-
-                    // Pin the puck while the classifier says stationary,
-                    // but always let the first fix through so the dot
-                    // renders immediately on tracking start
-                    if (movementState == MOVEMENT_STATE_STATIONARY
-                            && smoothedTrackingPoint != null) {
-                        continue;
-                    }
-
-                    // Accept this location
-                    lastAcceptedTrackingLocation = new Location(location);
-                    lastUserTrackingUpdateMs = now;
-
-                    // 4. Apply weighted location smoothing
-                    Point rawPoint =
-                        Point.fromLngLat(longitude, latitude);
-
-                    if (releasedFromHold) {
-                        smoothedTrackingPoint = rawPoint;
-                    } else if (smoothedTrackingPoint == null) {
-                        smoothedTrackingPoint = rawPoint;
-                    } else {
-                        double smoothingFactor =
-                            smoothingAlphaForState();
-                        double smoothedLongitude =
-                            smoothedTrackingPoint.longitude()
-                            + (
-                                rawPoint.longitude()
-                                - smoothedTrackingPoint.longitude()
-                            ) * smoothingFactor;
-                        double smoothedLatitude =
-                            smoothedTrackingPoint.latitude()
-                            + (
-                                rawPoint.latitude()
-                                - smoothedTrackingPoint.latitude()
-                            ) * smoothingFactor;
-                        smoothedTrackingPoint =
-                            Point.fromLngLat(
-                                smoothedLongitude,
-                                smoothedLatitude
-                            );
-                    }
-
-                    final Point cameraPoint = smoothedTrackingPoint;
-
-                    // 5. Create filtered location for Mapbox puck
-                    final Location filteredLocation =
-                        new Location(location);
-                    filteredLocation.setLatitude(
-                        cameraPoint.latitude()
-                    );
-                    filteredLocation.setLongitude(
-                        cameraPoint.longitude()
-                    );
-                    filteredLocation.setTime(location.getTime());
-                    if (location.hasAccuracy()) {
-                        filteredLocation.setAccuracy(
-                            location.getAccuracy()
-                        );
-                    }
-                    if (location.hasAltitude()) {
-                        filteredLocation.setAltitude(
-                            location.getAltitude()
-                        );
-                    }
-                    if (location.hasBearing()) {
-                        filteredLocation.setBearing(
-                            location.getBearing()
-                        );
-                    }
-                    if (location.hasSpeed()) {
-                        filteredLocation.setSpeed(location.getSpeed());
-                    }
-
-                    // 6. Update Mapbox puck (camera is driven by the follow ticker)
-                    runForSession(() -> {
-                        if (mapView == null) {
-                            return;
-                        }
-
-                        if (smoothedLocationProvider != null) {
-                            smoothedLocationProvider.updateLocation(
-                                filteredLocation
-                            );
-                        }
-                    });
-
-                    // 7. Collect path point if path tracking is active and not paused
-                    if (isPathTrackingActive && !isPathTrackingPaused) {
-                        if (pathPoints.size() >= MapboxSecurity.MAX_POINTS) {
-                            stopUserTracking();
-                            continue; // Keep the recording available to stopPathTracking().
-                        }
-                        pathPoints.add(cameraPoint);
-                        if (currentSegment != null) {
-                            currentSegment.add(cameraPoint);
-                        }
-                        runForSession(() -> {
-                            if (mapView != null) {
-                                updatePathAnnotation();
-                            }
-                        });
                     }
                 }
             }
@@ -2024,8 +1731,15 @@ gestures.addOnMoveListener(moveGestureListener);
         };
         locationWaitHandler.postDelayed(subscriptionTimeout, LOCATION_WAIT_MS);
         try {
+            // Fine granularity needs the precise-location permission; with "approximate"
+            // only, ask at the permission level instead of failing.
             LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-                .setMinUpdateIntervalMillis(500L).build();
+                .setMinUpdateIntervalMillis(1000L)
+                .setGranularity(hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                    ? Granularity.GRANULARITY_FINE
+                    : Granularity.GRANULARITY_PERMISSION_LEVEL)
+                .setWaitForAccurateLocation(true)
+                .build();
             fusedLocationClient.requestLocationUpdates(request, subscription, Looper.getMainLooper())
                 .addOnSuccessListener(ignored -> {
                     if (trackingGeneration != sessionGeneration || fusedLocationCallback != subscription) {
@@ -2062,6 +1776,7 @@ gestures.addOnMoveListener(moveGestureListener);
             catch (SecurityException ignored) { }
         }
         latestRecenterLocation = null;
+        resetLocationFilter();
         List<LocationStartCallback> waiting = new ArrayList<>(locationStartCallbacks);
         locationStartCallbacks.clear();
         for (LocationStartCallback pending : waiting) pending.failed(reason);
@@ -2072,16 +1787,20 @@ gestures.addOnMoveListener(moveGestureListener);
         }
     }
 
+    private void resetLocationFilter() {
+        locationFilter.reset();
+        smoothedTrackingPoint = null;
+        lastRawLocation = null;
+        lastFilteredSpeedMps = 0.0;
+        lastFixMoving = false;
+        lastReportedGpsStatus = null;
+    }
+
     private void stopUserTracking() {
         stopCameraFollow();
         trackingRequestGeneration++;
-        // Stopping camera/path tracking must not stop the visible puck's stream.
-        lastUserTrackingUpdateMs = 0L;
-        lastAcceptedTrackingLocation = null;
-        smoothedTrackingPoint = null;
-        movementHistory.clear();
-        movementState = MOVEMENT_STATE_STATIONARY;
-        movementStateAgreement = 0;
+        // Stopping camera/path tracking must not stop the visible puck's stream, and the
+        // filter keeps its position so the dot does not jump when tracking restarts.
         isUserTrackingEnabled = false;
         fireTrackingStatusChanged();
     }
@@ -2241,13 +1960,16 @@ gestures.addOnMoveListener(moveGestureListener);
         return recenterLocationProblem(location) == null;
     }
 
+    /**
+     * Records the accuracy of a fresh fix and refreshes the dot from the jitter filter.
+     * The dot itself only ever shows the filtered position, never this raw fix.
+     */
     private void updateInitialUserLocation(Location location) {
-        if (isUserLocationEnabled && smoothedTrackingPoint == null
-                && smoothedLocationProvider != null && isUsableRecenterLocation(location)) {
+        if (isUserLocationEnabled && smoothedLocationProvider != null && isUsableRecenterLocation(location)) {
             // Preserve the reported accuracy; an approximate position is not a precise fix.
             currentLocationAccuracy = location.getAccuracy();
             currentLocationAccuracyLabel = getAccuracyLabel(currentLocationAccuracy);
-            smoothedLocationProvider.updateLocation(location);
+            showFilteredUserLocation();
         }
     }
 
@@ -2289,8 +2011,13 @@ gestures.addOnMoveListener(moveGestureListener);
         currentLocationAccuracyLabel =
             getAccuracyLabel(currentLocationAccuracy);
 
-        final double latitude = location.getLatitude();
-        final double longitude = location.getLongitude();
+        // Center where the dot is, so the map does not land beside it. Before the filter
+        // trusts a position (or after GPS is lost) use the fresh fix itself.
+        final Point dot = smoothedTrackingPoint;
+        final boolean centerOnDot = dot != null && locationFilter.hasGoodFix()
+            && !LocationJitterFilter.STATUS_LOST.equals(locationFilter.gpsStatus(elapsedNowMs()));
+        final double latitude = centerOnDot ? dot.latitude() : location.getLatitude();
+        final double longitude = centerOnDot ? dot.longitude() : location.getLongitude();
 
         if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
             if (moveToCurrentLocationCallback != null) {
@@ -3445,6 +3172,8 @@ gestures.addOnMoveListener(moveGestureListener);
             releaseCallback(locationAccuracyCallback);
             locationAccuracyCallback = callback;
             lastLocationAccuracyUpdateMs = 0L;
+            lastReportedGpsStatus = null;
+            startGpsStatusChecks();
 
             PluginResult result = new PluginResult(PluginResult.Status.NO_RESULT);
             result.setKeepCallback(true);
@@ -3468,6 +3197,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void stopLocationAccuracyMonitoring() {
         // Only the callback is dropped: the shared location stream belongs to the map session.
         locationAccuracyCallback = null;
+        stopGpsStatusChecks();
     }
 
     private void registerCompassCallback(CallbackContext callback) {
@@ -3572,6 +3302,12 @@ gestures.addOnMoveListener(moveGestureListener);
         });
     }
 
+    /**
+     * Reports accuracy, the filtered position and speed, and the GPS status. latitude and
+     * longitude are the filtered position the dot shows (raw* holds the fix itself), and
+     * speed comes from the device's Doppler reading: never compute speed from positions.
+     * Throttled to one update per interval, except that a GPS status change is sent at once.
+     */
     private void sendLocationAccuracyUpdate(Location location) {
         if (locationAccuracyCallback == null || location == null) {
             return;
@@ -3582,29 +3318,80 @@ gestures.addOnMoveListener(moveGestureListener);
         }
 
         long now = System.currentTimeMillis();
+        String status = locationFilter.gpsStatus(elapsedNowMs());
+        boolean statusChanged = !status.equals(lastReportedGpsStatus);
 
-        if (now - lastLocationAccuracyUpdateMs
+        if (!statusChanged && now - lastLocationAccuracyUpdateMs
                 < LOCATION_ACCURACY_CALLBACK_INTERVAL_MS) {
             return;
         }
 
         lastLocationAccuracyUpdateMs = now;
-
-        int accuracy = Math.round(location.getAccuracy());
+        lastReportedGpsStatus = status;
 
         try {
-            JSONObject payload = new JSONObject();
-
-            payload.put("type", "locationAccuracy");
-            payload.put("accuracy", accuracy);
-            payload.put("latitude", location.getLatitude());
-            payload.put("longitude", location.getLongitude());
-            payload.put("timestamp", now);
-
-            sendKeepCallback(locationAccuracyCallback, payload);
-
+            sendKeepCallback(locationAccuracyCallback, locationPayload(location, status, now));
         } catch (Exception ignored) {
         }
+    }
+
+    private JSONObject locationPayload(Location location, String status, long now) throws JSONException {
+        JSONObject payload = new JSONObject();
+        boolean filtered = locationFilter.hasGoodFix() && smoothedTrackingPoint != null;
+        payload.put("type", "locationAccuracy");
+        payload.put("accuracy", Math.round(location.getAccuracy()));
+        payload.put("latitude", filtered ? smoothedTrackingPoint.latitude() : location.getLatitude());
+        payload.put("longitude", filtered ? smoothedTrackingPoint.longitude() : location.getLongitude());
+        payload.put("rawLatitude", location.getLatitude());
+        payload.put("rawLongitude", location.getLongitude());
+        payload.put("filtered", filtered);
+        payload.put("speed", Math.round(lastFilteredSpeedMps * 100.0) / 100.0);
+        double speedAccuracy = -1;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasSpeedAccuracy()) {
+            speedAccuracy = Math.round(location.getSpeedAccuracyMetersPerSecond() * 100.0) / 100.0;
+        }
+        payload.put("speedAccuracy", speedAccuracy);
+        payload.put("moving", lastFixMoving);
+        payload.put("gpsStatus", status);
+        payload.put("approximate", isApproximateLocationOnly());
+        payload.put("trackingProfile", locationFilter.profile().name);
+        payload.put("timestamp", now);
+        return payload;
+    }
+
+    /** The user granted "approximate" location only: positions are blurred by design. */
+    private boolean isApproximateLocationOnly() {
+        return !hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+            && hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION);
+    }
+
+    /** Fixes stop arriving when GPS is lost, so the "lost" status is checked on a timer. */
+    private void startGpsStatusChecks() {
+        stopGpsStatusChecks();
+        final long generation = sessionGeneration;
+        gpsStatusCheck = new Runnable() {
+            @Override
+            public void run() {
+                if (generation != sessionGeneration || gpsStatusCheck != this || locationAccuracyCallback == null) return;
+                String status = locationFilter.gpsStatus(elapsedNowMs());
+                if (lastReportedGpsStatus != null && !status.equals(lastReportedGpsStatus) && lastRawLocation != null) {
+                    lastReportedGpsStatus = status;
+                    lastLocationAccuracyUpdateMs = System.currentTimeMillis();
+                    try {
+                        sendKeepCallback(locationAccuracyCallback,
+                            locationPayload(lastRawLocation, status, lastLocationAccuracyUpdateMs));
+                    } catch (Exception ignored) {
+                    }
+                }
+                locationWaitHandler.postDelayed(this, GPS_STATUS_CHECK_MS);
+            }
+        };
+        locationWaitHandler.postDelayed(gpsStatusCheck, GPS_STATUS_CHECK_MS);
+    }
+
+    private void stopGpsStatusChecks() {
+        if (gpsStatusCheck != null) locationWaitHandler.removeCallbacks(gpsStatusCheck);
+        gpsStatusCheck = null;
     }
 
     private void fireTrackingStatusChanged() {
@@ -4636,6 +4423,245 @@ private boolean addMarkerInternal(
         });
     }
 
+    private void setLayerVisibility(
+        JSONObject options,
+        CallbackContext callback
+    ) {
+        final String layerId = options.optString("layerId", "").trim();
+        final boolean visible = options.optBoolean("visible", true);
+
+        if (layerId.isEmpty()) {
+            callback.error("layerId is required");
+            return;
+        }
+
+        runForSession(() -> {
+            if (mapView == null) {
+                callback.error("Map is not initialized setLayerVisibility.");
+                return;
+            }
+
+            Style style = mapView.getMapboxMap().getStyle();
+
+            if (style == null) {
+                callback.error("Style is not loaded yet.");
+                return;
+            }
+
+            try {
+                if (!style.styleLayerExists(layerId)) {
+                    callback.error("Layer not found in current style: " + layerId);
+                    return;
+                }
+
+                style.setStyleLayerProperty(
+                    layerId,
+                    "visibility",
+                    Value.valueOf(visible ? "visible" : "none")
+                );
+
+                callback.success();
+            } catch (Throwable e) {
+                callback.error(
+                    "Failed to change layer visibility."
+                );
+            }
+        });
+    }
+
+    /** A style layer with its Mapbox Studio metadata. */
+    private static final class LayerMetadata {
+        final String id;
+        final String type;
+        final JSONObject metadata;
+
+        LayerMetadata(String id, String type, JSONObject metadata) {
+            this.id = id;
+            this.type = type;
+            this.metadata = metadata;
+        }
+
+        /** The Mapbox Studio folder the layer belongs to, or "". */
+        String group() {
+            return metadata.optString("mapbox:group", "");
+        }
+    }
+
+    /**
+     * Every layer that has metadata, in drawing order. Reads each layer's metadata
+     * instead of parsing the whole style JSON, which can be large.
+     */
+    private List<LayerMetadata> layersWithMetadata(Style style) {
+        List<LayerMetadata> result = new ArrayList<>();
+        for (StyleObjectInfo layer : style.getStyleLayers()) {
+            try {
+                String json = style.getStyleLayerProperty(layer.getId(), "metadata").getValue().toJson();
+                if (json == null || !json.trim().startsWith("{")) continue;
+                result.add(new LayerMetadata(layer.getId(), layer.getType(), new JSONObject(json)));
+            } catch (Exception ignored) {
+                // A layer without readable metadata belongs to no group.
+            }
+        }
+        return result;
+    }
+
+    /** The current style, or null after telling the callback why there is none. */
+    private Style loadedStyle(CallbackContext callback) {
+        if (mapView == null) {
+            callback.error("Map is not initialized.");
+            return null;
+        }
+        Style style = mapView.getMapboxMap().getStyle();
+        if (style == null) {
+            callback.error("Style is not loaded.");
+        }
+        return style;
+    }
+
+    private void setLayerGroupVisibility(
+        JSONObject options,
+        CallbackContext callback
+    ) {
+        runForSession(() -> {
+            try {
+                String groupId = options.optString("groupId", "").trim();
+                boolean visible = options.optBoolean("visible", true);
+
+                if (groupId.isEmpty()) {
+                    callback.error("groupId is required");
+                    return;
+                }
+
+                Style style = loadedStyle(callback);
+                if (style == null) return;
+
+                String styleJsonString = style.getStyleJSON();
+                if (styleJsonString == null || styleJsonString.isEmpty()) {
+                    callback.error("Unable to retrieve style JSON.");
+                    return;
+                }
+
+                JSONObject styleJson = new JSONObject(styleJsonString);
+                JSONArray layers = styleJson.optJSONArray("layers");
+                if (layers == null) {
+                    callback.error("No layers found in style JSON.");
+                    return;
+                }
+
+                Value visibility = Value.valueOf(
+                    visible ? "visible" : "none"
+                );
+                JSONArray updatedLayers = new JSONArray();
+                JSONArray failedLayers = new JSONArray();
+                int matchedLayerCount = 0;
+
+                for (int i = 0; i < layers.length(); i++) {
+                    JSONObject layer = layers.optJSONObject(i);
+                    if (layer == null) continue;
+
+                    JSONObject metadata = layer.optJSONObject("metadata");
+                    if (metadata == null) continue;
+
+                    String layerGroup = metadata.optString(
+                        "mapbox:group",
+                        ""
+                    ).trim();
+                    if (!groupId.equals(layerGroup)) continue;
+
+                    matchedLayerCount++;
+                    String layerId = layer.optString("id", "").trim();
+                    if (layerId.isEmpty()) continue;
+
+                    try {
+                        if (!style.styleLayerExists(layerId)) {
+                            throw new Exception(
+                                "Layer does not exist in runtime style"
+                            );
+                        }
+
+                        style.setStyleLayerProperty(
+                            layerId,
+                            "visibility",
+                            visibility
+                        );
+                        updatedLayers.put(layerId);
+                    } catch (Exception layerError) {
+                        JSONObject failure = new JSONObject();
+                        failure.put("layerId", layerId);
+                        failure.put("error", layerError.getMessage());
+                        failedLayers.put(failure);
+                    }
+                }
+
+                if (updatedLayers.length() == 0) {
+                    JSONObject errorResult = new JSONObject();
+                    errorResult.put("groupId", groupId);
+                    errorResult.put("matchedLayers", matchedLayerCount);
+                    errorResult.put("updatedCount", 0);
+                    errorResult.put("failedLayers", failedLayers);
+                    callback.error(errorResult.toString());
+                    return;
+                }
+
+                JSONObject result = new JSONObject();
+                result.put("groupId", groupId);
+                result.put("visible", visible);
+                result.put("updatedCount", updatedLayers.length());
+                result.put("updatedLayers", updatedLayers);
+                result.put("failedCount", failedLayers.length());
+                result.put("failedLayers", failedLayers);
+                callback.success(result);
+            } catch (Exception e) {
+                android.util.Log.e(
+                    "MapboxPlugin",
+                    "setLayerGroupVisibility failed",
+                    e
+                );
+                callback.error(
+                    "Failed to update group visibility: " +
+                    e.getMessage()
+                );
+            }
+        });
+    }
+
+    private void getLayersByGroup(
+        JSONObject options,
+        CallbackContext callback
+    ) {
+        runForSession(() -> {
+            try {
+                String groupId = options.optString("groupId", "").trim();
+
+                if (groupId.isEmpty()) {
+                    callback.error("groupId is required");
+                    return;
+                }
+
+                Style style = loadedStyle(callback);
+                if (style == null) return;
+
+                JSONArray resultLayers = new JSONArray();
+                for (LayerMetadata layer : layersWithMetadata(style)) {
+                    if (!groupId.equals(layer.group())) continue;
+                    JSONObject layerInfo = new JSONObject();
+                    layerInfo.put("id", layer.id);
+                    layerInfo.put("name", layer.id);
+                    layerInfo.put("type", layer.type);
+                    resultLayers.put(layerInfo);
+                }
+
+                JSONObject response = new JSONObject();
+                response.put("groupId", groupId);
+                response.put("totalLayers", resultLayers.length());
+                response.put("layers", resultLayers);
+                callback.success(response);
+            } catch (Exception e) {
+                callback.error("Failed to retrieve group layers.");
+            }
+        });
+    }
+
     private void clearBoundaries(CallbackContext callback) {
         runForSession(() -> {
             clearBoundariesInternal();
@@ -4912,6 +4938,8 @@ private boolean addMarkerInternal(
                 return;
             }
 
+            if (!applyTrackingProfile(options, callback)) return;
+
             isPathTrackingActive = true;
             isPathTrackingPaused = false;
             isPathVisible = true;
@@ -4930,6 +4958,8 @@ private boolean addMarkerInternal(
 
             String trackCamera = options.optString("trackCamera", "true");
             if ("true".equals(trackCamera)) {
+                // Start at the user's current position, even if they are standing still.
+                seedPathSegment();
                 startUserTracking(callback);
             } else {
                 try {
@@ -4951,6 +4981,9 @@ private boolean addMarkerInternal(
             }
 
             boolean wasPaused = isPathTrackingPaused;
+            if (!wasPaused && isUserTrackingEnabled) {
+                appendPathFinishPoint();
+            }
             isPathTrackingActive = false;
             isPathTrackingPaused = false;
             long nowMs = System.currentTimeMillis();
@@ -5023,6 +5056,9 @@ private boolean addMarkerInternal(
                 return;
             }
 
+            if (isUserTrackingEnabled) {
+                appendPathFinishPoint();
+            }
             isPathTrackingPaused = true;
             pathPauseStartMs = System.currentTimeMillis();
 
@@ -5065,6 +5101,9 @@ private boolean addMarkerInternal(
             pathPausedTotalMs += System.currentTimeMillis() - pathPauseStartMs;
             pathPauseStartMs = 0L;
             currentSegment = new ArrayList<>();
+            if (isUserTrackingEnabled) {
+                seedPathSegment();
+            }
 
             try {
                 JSONObject result = new JSONObject();
@@ -5947,6 +5986,9 @@ private boolean addMarkerInternal(
         lastCompassVisible = false;
         fusedLocationClient = null;
         smoothedLocationProvider = null;
+        stopGpsStatusChecks();
+        resetLocationFilter();
+        locationFilter.setProfile(LocationJitterFilter.WALKING);
         touchableRects.clear();
     }
 
@@ -6178,17 +6220,9 @@ private boolean addMarkerInternal(
             this.locationConsumer = null;
         }
 
-        public void updateLocation(Location androidLocation) {
-            if (locationConsumer != null) {
-                locationConsumer.onLocationUpdated(
-                    new Point[]{
-                        Point.fromLngLat(
-                            androidLocation.getLongitude(),
-                            androidLocation.getLatitude()
-                        )
-                    },
-                    null
-                );
+        public void updateLocation(Point point) {
+            if (locationConsumer != null && point != null) {
+                locationConsumer.onLocationUpdated(new Point[]{point}, null);
             }
         }
     }

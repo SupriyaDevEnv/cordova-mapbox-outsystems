@@ -7,12 +7,22 @@ android = Path('src/android/MapboxPluginEntry.java').read_text()
 ios = Path('src/ios/MapboxPlugin.swift').read_text()
 assert 'MapInitOptions(cameraOptions: camera, styleURI: nil)' in ios
 assert android.count('.loadStyle(') == 1
-assert ios.count('.loadStyle(') == 1
+# loadReadyStyle (style URLs) and loadReadyStyleJSON (ToggleOverlays reloads); both use the gate.
+assert ios.count('.loadStyle(') == 2
+assert ios.count('mapView.mapboxMap.loadStyle(styleJSON)') == 1
 # initialize, setMapStyle, showOfflineRegion and showOfflineRegion by regionId.
 assert android.count('loadReadyStyle(styleUrl,') == 4
 assert ios.count('self.loadReadyStyle(styleURI,') == 4
-assert 'sessionGeneration++;\n        cancelPendingStyle();' in android
-assert 'sessionGeneration &+= 1\n        resetRecenterAnimation()\n        cancelPendingStyle()' in ios
+# Close invalidates the session first, then cancels the pending style. The networking
+# reconnect for initializeOffline sits in between and does not touch style state.
+def close_order(source, header, bump, cancel):
+    body = source.split(header, 1)[1].split('\n    }', 1)[0]
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    assert lines[0] == bump, (header, lines[:4])
+    assert cancel in lines[:5], (header, lines[:5])
+close_order(android, 'protected void closeInternal() {', 'sessionGeneration++;', 'cancelPendingStyle();')
+close_order(ios, 'func closeInternal() {', 'sessionGeneration &+= 1', 'cancelPendingStyle()')
+assert 'resetRecenterAnimation()\n        cancelPendingStyle()' in ios
 java_helper = android.split('    // All style replacements use this gate. Never resolve readiness on a timer.', 1)[1].split('    private void cancelCurrentDownload()', 1)[0]
 swift_helper = ios.split('    private final class StyleRequest', 1)[1].split('    private func cancelCurrentDownload()', 1)[0]
 
@@ -57,6 +67,10 @@ public class StyleTest {
     }
     MapView mapView = new MapView();
     void cleanupStep(Runnable work) { try { work.run(); } catch (RuntimeException ignored) {} }
+    // The gate drains queued ToggleOverlays requests after every style completion.
+    static class OverlayToggleRequest {}
+    int overlayDrains;
+    void processNextOverlayToggle() { overlayDrains++; }
 ''' + java_helper.replace('com.mapbox.maps.MapLoadingErrorType', 'ErrorType') + '''
     static void check(boolean value) { if (!value) throw new AssertionError(); }
     public static void main(String[] args) {
@@ -72,6 +86,7 @@ public class StyleTest {
         Consumer<Object> old = p.mapView.loaded;
         old.accept(null); old.accept(null);
         check(first.successes == 1 && p.mapView.cancelled == 1 && p.styleHandler.timers.isEmpty());
+        check(p.overlayDrains == 1);
         CallbackContext failure = new CallbackContext();
         p.loadReadyStyle("bad", "styleChanged", failure);
         Consumer<Object> failedCompletion = p.mapView.loaded;
@@ -117,7 +132,7 @@ class TestPlugin {
     var mapView: MapView? = MapView()
     func sendError(_ message: String, _ c: CDVInvokedUrlCommand) { c.failures += 1 }
     func sendSuccess(_ c: CDVInvokedUrlCommand) { c.successes += 1 }
-    func sendSuccess(_ result: [String: String], _ c: CDVInvokedUrlCommand) { c.successes += 1 }
+    func sendSuccess(_ result: [String: Any], _ c: CDVInvokedUrlCommand) { c.successes += 1 }
     private final class StyleRequest''' + swift_helper + '''
     func exercise() {
         func drain() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
