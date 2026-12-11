@@ -36,7 +36,7 @@ All functions live on `window.MapboxPlugin`, return a **Promise**, and behave id
    └────────────────── start again
 ```
 
-Calls made in the wrong state **reject** with an error message (see [Errors](#errors)).
+Calls made in the wrong state **reject** with an error code (see [Errors](#errors)).
 
 ---
 
@@ -216,19 +216,19 @@ window.MapboxPlugin.setPathVisibility({ visible: false });
 
 ## Errors
 
-Rejected promises carry a plain message.
+Rejected promises carry an error code string; see the README's Error codes section for the full list.
 
-| Message | Cause |
+| Code | Cause |
 |---|---|
-| `Map is not initialized.` | Call `initialize` first. |
-| `Path tracking is already active. Call stopPathTracking first.` | `start` while a session is open. |
-| `Path tracking is not active.` | `pause`, `continue` or `stop` with no session. |
-| `Path tracking is already paused.` | `pause` twice. |
-| `Path tracking is not paused. Call pausePathTracking first.` | `continue` while recording. |
-| `Cannot load a path while path tracking is active. Stop tracking first.` | `loadPath` mid-session. |
-| `A path requires between 2 and 20000 points.` | `loadPath` with too few or too many points. |
-| `A path requires at least 2 valid points.` | Fewer than 2 points survived validation. |
-| `Location provider is not enabled.` | GPS and network location are both off (Android). |
+| `MAPBOX_MAP_NOT_INITIALIZED` | Call `initialize` first. |
+| `MAPBOX_TRACKING_ALREADY_ACTIVE` | `start` while a session is open. |
+| `MAPBOX_TRACKING_NOT_ACTIVE` | `pause`, `continue` or `stop` with no session. |
+| `MAPBOX_TRACKING_ALREADY_PAUSED` | `pause` twice. |
+| `MAPBOX_TRACKING_NOT_PAUSED` | `continue` while recording. |
+| `MAPBOX_TRACKING_IN_PROGRESS` | `loadPath` mid-session. |
+| `MAPBOX_INVALID_PATH_POINT_COUNT` | `loadPath` with too few or too many points. |
+| `MAPBOX_PATH_TOO_FEW_VALID_POINTS` | Fewer than 2 points survived validation. |
+| `MAPBOX_LOCATION_DISABLED` | GPS and network location are both off (Android). |
 
 ---
 

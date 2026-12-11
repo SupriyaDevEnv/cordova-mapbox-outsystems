@@ -83,7 +83,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private var pendingMarkerImages: [String: [String]] = [:]
     private let markerIcons = MarkerIcons()
     private let markerImageNotAllowed =
-        "Marker imageUrl must be an HTTPS URL on an allowed host or a base64 image data URI up to 256 KiB."
+        "MAPBOX_MARKER_IMAGE_NOT_ALLOWED"
     private var boundaryAnnotationManager: PolygonAnnotationManager?
     private var boundaryAnnotations: [PolygonAnnotation] = []
     private var isBoundaryDrawing = false
@@ -188,7 +188,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
               number.doubleValue.isFinite,
               (0...25.5).contains(number.doubleValue) else {
             throw NSError(domain: "MapboxPlugin", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "\(key) must be a finite number between 0 and 25.5."
+                NSLocalizedDescriptionKey: "MAPBOX_INVALID_ZOOM"
             ])
         }
         return CGFloat(number.doubleValue)
@@ -198,7 +198,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     func initialize(command: CDVInvokedUrlCommand) {
         DispatchQueue.main.async {
             guard let options = command.argument(at: 0) as? [String: Any] else {
-                self.sendError("Options are required.", command)
+                self.sendError("MAPBOX_OPTIONS_REQUIRED", command)
                 return
             }
 
@@ -209,17 +209,17 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 minZoom = try self.optionalCameraZoom(options, "minZoom")
                 maxZoom = try self.optionalCameraZoom(options, "maxZoom")
             } catch {
-                self.sendError(error.localizedDescription, command)
+                self.sendError(self.errorCode(error, fallback: "MAPBOX_INVALID_ZOOM"), command)
                 return
             }
             if let minZoom = minZoom, let maxZoom = maxZoom, minZoom > maxZoom {
-                self.sendError("minZoom must be less than or equal to maxZoom.", command)
+                self.sendError("MAPBOX_INVALID_ZOOM_RANGE", command)
                 return
             }
             let token = self.getAccessToken()
 
             guard !token.isEmpty else {
-                self.sendError("A public pk.* Mapbox token is required. Configure MAPBOX_ACCESS_TOKEN in OutSystems Extensibility Configuration.", command)
+                self.sendError("MAPBOX_TOKEN_MISSING", command)
                 return
             }
 
@@ -227,7 +227,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let longitude = self.doubleOption(options["longitude"], defaultValue: 0)
 
             guard self.isValidLatitude(latitude), self.isValidLongitude(longitude) else {
-                self.sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+                self.sendError("MAPBOX_INVALID_COORDINATES", command)
                 return
             }
 
@@ -236,7 +236,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let pitch = self.doubleOption(options["pitch"], defaultValue: 0)
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
             guard self.styleAllowed(styleUrl) else {
-                self.sendError("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.", command)
+                self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
                 return
             }
             let behindWebView = options["behindWebView"] as? Bool ?? false
@@ -273,7 +273,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     // Reapply after bounds: MapInitOptions may have clamped zoom to SDK defaults.
                     mapView.mapboxMap.setCamera(to: camera)
                 } catch {
-                    self.sendError("Camera zoom bounds conflict with the map's default bounds.", command)
+                    self.sendError("MAPBOX_ZOOM_BOUNDS_CONFLICT", command)
                     return
                 }
             }
@@ -348,7 +348,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             in: .userDomainMask
         ).first else {
             throw NSError(domain: "MapboxPlugin", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Offline storage is unavailable."])
+                          userInfo: [NSLocalizedDescriptionKey: "MAPBOX_OFFLINE_STORAGE_UNAVAILABLE"])
         }
         let root = support.appendingPathComponent("mapbox-offline-regions", isDirectory: true)
         if create {
@@ -479,7 +479,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     func initializeOffline(command: CDVInvokedUrlCommand) {
         DispatchQueue.main.async {
             guard let options = command.argument(at: 0) as? [String: Any] else {
-                self.sendError("Options are required.", command)
+                self.sendError("MAPBOX_OPTIONS_REQUIRED", command)
                 return
             }
             guard self.validInput(options, command) else { return }
@@ -487,11 +487,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let regionId = (options["regionId"] as? String ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !regionId.isEmpty else {
-                self.sendError("regionId is required.", command)
+                self.sendError("MAPBOX_REGION_ID_REQUIRED", command)
                 return
             }
             guard regionId.utf8.count <= 256 else {
-                self.sendError("Invalid region id.", command)
+                self.sendError("MAPBOX_INVALID_REGION_ID", command)
                 return
             }
 
@@ -501,21 +501,21 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 minZoom = try self.optionalCameraZoom(options, "minZoom")
                 maxZoom = try self.optionalCameraZoom(options, "maxZoom")
             } catch {
-                self.sendError(error.localizedDescription, command)
+                self.sendError(self.errorCode(error, fallback: "MAPBOX_INVALID_ZOOM"), command)
                 return
             }
             if let minZoom = minZoom, let maxZoom = maxZoom, minZoom > maxZoom {
-                self.sendError("minZoom must be less than or equal to maxZoom.", command)
+                self.sendError("MAPBOX_INVALID_ZOOM_RANGE", command)
                 return
             }
             let token = self.getAccessToken()
             guard !token.isEmpty else {
-                self.sendError("A public pk.* Mapbox token is required. Configure MAPBOX_ACCESS_TOKEN in OutSystems Extensibility Configuration.", command)
+                self.sendError("MAPBOX_TOKEN_MISSING", command)
                 return
             }
 
             guard self.isOfflineRegionMarkedComplete(regionId) else {
-                self.sendError("Offline region '\(regionId)' is not isolated on this device. Download it again.", command)
+                self.sendError("MAPBOX_REGION_NOT_ISOLATED", command)
                 return
             }
 
@@ -524,17 +524,17 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             do {
                 regionStore = try self.offlineRegionTileStore(regionId)
             } catch {
-                self.sendError(self.sanitizeError(contextMessage: "Failed to prepare isolated offline storage.", error: error), command)
+                self.sendError(self.sanitizeError(contextMessage: "MAPBOX_OFFLINE_STORAGE_FAILED", error: error), command)
                 return
             }
             regionStore.tileRegionGeometry(forId: regionId) { result in
                 DispatchQueue.main.async {
                     guard generation == self.sessionGeneration else {
-                        self.sendError("Map closed; operation cancelled.", command)
+                        self.sendError("MAPBOX_OPERATION_CANCELLED", command)
                         return
                     }
                     guard case .success = result else {
-                        self.sendError("Offline region '\(regionId)' is not downloaded on this device.", command)
+                        self.sendError("MAPBOX_REGION_NOT_DOWNLOADED", command)
                         return
                     }
                     self.openOfflineMapView(regionId: regionId, options: options,
@@ -582,7 +582,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         } catch {
             MapboxMapsOptions.tileStore = previousTileStore
             MapboxMapsOptions.dataPath = previousDataPath
-            sendError(sanitizeError(contextMessage: "Failed to initialize the offline map.", error: error), command)
+            sendError(sanitizeError(contextMessage: "MAPBOX_OFFLINE_MAP_INIT_FAILED", error: error), command)
             closeInternal()
             return
         }
@@ -597,7 +597,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 // Reapply after bounds: MapInitOptions may have clamped zoom to SDK defaults.
                 mapView.mapboxMap.setCamera(to: camera)
             } catch {
-                self.sendError("Camera zoom bounds conflict with the map's default bounds.", command)
+                self.sendError("MAPBOX_ZOOM_BOUNDS_CONFLICT", command)
                 return
             }
         }
@@ -663,7 +663,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -684,7 +684,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let longitude = doubleOption(options["longitude"], defaultValue: mapView.cameraState.center.longitude)
 
         guard isValidLatitude(latitude), isValidLongitude(longitude) else {
-            sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+            sendError("MAPBOX_INVALID_COORDINATES", command)
             return nil
         }
 
@@ -704,7 +704,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -722,7 +722,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -743,7 +743,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -778,7 +778,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
             let maxRects = 256
             guard rects.count <= maxRects else {
-                self.sendError("Too many touchable rects. Maximum is \(maxRects).", command)
+                self.sendError("MAPBOX_TOO_MANY_TOUCH_REGIONS", command)
                 return
             }
 
@@ -794,7 +794,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -818,7 +818,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -843,7 +843,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -870,7 +870,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -891,7 +891,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
     private func startHeadingFollowMode(_ command: CDVInvokedUrlCommand) {
         guard CLLocationManager.headingAvailable() else {
-            sendError("Device heading sensor is not available.", command)
+            sendError("MAPBOX_HEADING_SENSOR_UNAVAILABLE", command)
             return
         }
 
@@ -1130,7 +1130,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     func applyTrackingProfile(_ options: [String: Any], _ command: CDVInvokedUrlCommand) -> Bool {
         guard let value = options["trackingProfile"], !(value is NSNull) else { return true }
         guard let name = value as? String, LocationJitterFilter.isKnownProfile(name) else {
-            sendError("Invalid trackingProfile: use \"walking\", \"cycling\" or \"driving\".", command)
+            sendError("MAPBOX_INVALID_TRACKING_PROFILE", command)
             return false
         }
         locationFilter.setProfile(LocationJitterFilter.profile(named: name))
@@ -1210,7 +1210,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -1220,11 +1220,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let id: String
             if let rawId = options["id"] {
                 guard let idStr = self.stringOption(rawId) else {
-                    self.sendError("Invalid id: must be a string, number, or boolean.", command)
+                    self.sendError("MAPBOX_INVALID_MARKER_ID_TYPE", command)
                     return
                 }
                 guard !idStr.isEmpty else {
-                    self.sendError("Invalid id: must not be empty.", command)
+                    self.sendError("MAPBOX_EMPTY_MARKER_ID", command)
                     return
                 }
                 id = idStr
@@ -1236,12 +1236,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let longitude = self.doubleOption(options["longitude"], defaultValue: 0)
 
             guard self.isValidLatitude(latitude), self.isValidLongitude(longitude) else {
-                self.sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+                self.sendError("MAPBOX_INVALID_COORDINATES", command)
                 return
             }
 
             guard self.markers[id] != nil || self.markers.count < self.maxMarkers,
-                  id.utf8.count <= 256 else { self.sendError("Marker/id limit exceeded.", command); return }
+                  id.utf8.count <= 256 else { self.sendError("MAPBOX_MARKER_LIMIT_EXCEEDED", command); return }
             let isFind = options["isFind"] as? Bool ?? false
             guard let style = self.markerStyle(isFind: isFind, pinColor: options["pinColor"], imageUrl: options["imageUrl"], pinStyle: options["pinStyle"], isOnline: options["isOnline"] as? Bool ?? true, isPublic: options["isPublic"] as? Bool ?? true, findGiven: (options["isFind"] as? Bool) != nil) else {
                 self.sendError(self.markerImageNotAllowed, command)
@@ -1257,7 +1257,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -1269,7 +1269,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             var styles: [MarkerStyle] = []
             for (index, marker) in markers.enumerated() {
                 let id = marker["Id"].flatMap(self.stringOption) ?? String(index)
-                guard !id.isEmpty, id.utf8.count <= 256 else { self.sendError("Invalid marker id.", command); return }
+                guard !id.isEmpty, id.utf8.count <= 256 else { self.sendError("MAPBOX_INVALID_MARKER_ID", command); return }
                 let isFind = marker["IsFind"] as? Bool ?? false
                 guard let style = self.markerStyle(isFind: isFind, pinColor: marker["PinColor"], imageUrl: marker["ImageUrl"], pinStyle: marker["PinStyle"], isOnline: marker["IsOnline"] as? Bool ?? true, isPublic: marker["IsPublic"] as? Bool ?? true, findGiven: (marker["IsFind"] as? Bool) != nil) else {
                     self.sendError(self.markerImageNotAllowed, command); return
@@ -1278,7 +1278,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 ids.insert(id)
             }
             guard markers.count <= self.maxMarkers, ids.count <= self.maxMarkers else {
-                self.sendError("Too many markers: maximum total is \(self.maxMarkers).", command); return
+                self.sendError("MAPBOX_TOO_MANY_MARKERS", command); return
             }
             if replace { self.clearMarkersInternal() }
             for (index, marker) in markers.enumerated() {
@@ -1303,7 +1303,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
             guard self.validInput(options, command) else { return }
             guard let id = options["id"] as? String, !id.isEmpty else {
-                self.sendError("markerId must be a non-empty string.", command)
+                self.sendError("MAPBOX_MARKER_ID_REQUIRED", command)
                 return
             }
             self.markers.removeValue(forKey: id)
@@ -1331,7 +1331,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -1339,13 +1339,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard self.validInput(options, command) else { return }
             let boundaries = options["boundaries"] as? [[String: Any]] ?? []
             guard boundaries.count <= self.maxBoundaries else {
-                self.sendError("Too many boundaries: maximum allowed is \(self.maxBoundaries).", command)
+                self.sendError("MAPBOX_TOO_MANY_BOUNDARIES", command)
                 return
             }
             var vertices = 0
             for boundary in boundaries {
                 vertices += (boundary["geometry"] as? [Any])?.count ?? 0
-                guard vertices <= MapboxSecurity.maxPoints else { self.sendError("Too many boundary vertices.", command); return }
+                guard vertices <= MapboxSecurity.maxPoints else { self.sendError("MAPBOX_TOO_MANY_BOUNDARY_VERTICES", command); return }
             }
             self.boundaryVisible = options["visible"] as? Bool ?? true
             self.boundaryAnnotations = self.boundaryAnnotationsFromOptions(options, boundaries: boundaries)
@@ -1380,12 +1380,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             guard self.ensureBoundaryDrawingAnnotationManagers() else {
-                self.sendError("Unable to initialize drawing managers.", command)
+                self.sendError("MAPBOX_DRAWING_INIT_FAILED", command)
                 return
             }
 
@@ -1401,12 +1401,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.isBoundaryDrawing else {
-                self.sendError("Boundary drawing is not active.", command)
+                self.sendError("MAPBOX_DRAWING_NOT_ACTIVE", command)
                 return
             }
 
             guard !self.boundaryDrawingPoints.isEmpty else {
-                self.sendError("No points available to undo.", command)
+                self.sendError("MAPBOX_NOTHING_TO_UNDO", command)
                 return
             }
 
@@ -1422,12 +1422,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.isBoundaryDrawing else {
-                self.sendError("Boundary drawing is not active.", command)
+                self.sendError("MAPBOX_DRAWING_NOT_ACTIVE", command)
                 return
             }
 
             guard self.boundaryDrawingPoints.count >= 3 else {
-                self.sendError("At least 3 points are required.", command)
+                self.sendError("MAPBOX_BOUNDARY_TOO_FEW_POINTS", command)
                 return
             }
 
@@ -1548,12 +1548,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             if self.isPathTrackingActive {
-                self.sendError("Path tracking is already active. Call stopPathTracking first.", command)
+                self.sendError("MAPBOX_TRACKING_ALREADY_ACTIVE", command)
                 return
             }
 
@@ -1591,7 +1591,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.isPathTrackingActive else {
-                self.sendError("Path tracking is not active.", command)
+                self.sendError("MAPBOX_TRACKING_NOT_ACTIVE", command)
                 return
             }
 
@@ -1658,12 +1658,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.isPathTrackingActive else {
-                self.sendError("Path tracking is not active.", command)
+                self.sendError("MAPBOX_TRACKING_NOT_ACTIVE", command)
                 return
             }
 
             guard !self.isPathTrackingPaused else {
-                self.sendError("Path tracking is already paused.", command)
+                self.sendError("MAPBOX_TRACKING_ALREADY_PAUSED", command)
                 return
             }
 
@@ -1697,12 +1697,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.isPathTrackingActive else {
-                self.sendError("Path tracking is not active.", command)
+                self.sendError("MAPBOX_TRACKING_NOT_ACTIVE", command)
                 return
             }
 
             guard self.isPathTrackingPaused else {
-                self.sendError("Path tracking is not paused. Call pausePathTracking first.", command)
+                self.sendError("MAPBOX_TRACKING_NOT_PAUSED", command)
                 return
             }
 
@@ -1726,19 +1726,19 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             if self.isPathTrackingActive {
-                self.sendError("Cannot load a path while path tracking is active. Stop tracking first.", command)
+                self.sendError("MAPBOX_TRACKING_IN_PROGRESS", command)
                 return
             }
 
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
             guard self.validInput(options, command) else { return }
             guard let pointsArray = options["points"] as? [[String: Any]], pointsArray.count >= 2, pointsArray.count <= MapboxSecurity.maxPoints else {
-                self.sendError("A path requires between 2 and 20000 points.", command)
+                self.sendError("MAPBOX_INVALID_PATH_POINT_COUNT", command)
                 return
             }
 
@@ -1766,7 +1766,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             guard validPoints.count >= 2 else {
-                self.sendError("A path requires at least 2 valid points.", command)
+                self.sendError("MAPBOX_PATH_TOO_FEW_VALID_POINTS", command)
                 return
             }
 
@@ -1794,7 +1794,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             guard self.ensureLineAnnotationManager() else {
-                self.sendError("Polyline annotation manager is not available.", command)
+                self.sendError("MAPBOX_PATH_LAYER_UNAVAILABLE", command)
                 return
             }
 
@@ -1833,7 +1833,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -1870,7 +1870,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.sendOfflineProgress(phase: "native-entered", completed: 0, required: 100)
 
             guard self.mapView != nil else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -1885,7 +1885,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 self.sendError(error.message, command)
                 return
             } catch {
-                self.sendError("Invalid offline area.", command)
+                self.sendError("MAPBOX_INVALID_OFFLINE_AREA", command)
                 return
             }
 
@@ -1898,18 +1898,18 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             guard self.isValidLatitude(latitude), self.isValidLongitude(longitude) else {
-                self.sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+                self.sendError("MAPBOX_INVALID_COORDINATES", command)
                 return
             }
 
             let radiusKm = area != nil ? 0 : self.doubleOption(options["radiusKm"], defaultValue: 10)
             guard let minZoom = MapboxSecurity.zoom(self.doubleOption(options["minZoom"], defaultValue: 10)),
                   let maxZoom = MapboxSecurity.zoom(self.doubleOption(options["maxZoom"], defaultValue: 16)), minZoom <= maxZoom else {
-                self.sendError("Offline zoom must be between 2 and 18 with minZoom <= maxZoom.", command); return
+                self.sendError("MAPBOX_INVALID_OFFLINE_ZOOM", command); return
             }
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
             guard self.styleAllowed(styleUrl) else {
-                self.sendError("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.", command)
+                self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
                 return
             }
             let defaultRegionId = area != nil
@@ -1918,7 +1918,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let regionId = options["regionId"] as? String ?? defaultRegionId
 
             guard let styleURI = StyleURI(rawValue: styleUrl) else {
-                self.sendError("Invalid styleUrl.", command)
+                self.sendError("MAPBOX_STYLE_URL_INVALID", command)
                 return
             }
 
@@ -1947,7 +1947,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard let mapView = self.mapView else {
                 self.sendOfflineFailure(
                     stage: "validation",
-                    message: "Map is not initialized.",
+                    message: "MAPBOX_MAP_NOT_INITIALIZED",
                     command: command,
                     reportProgress: true
                 )
@@ -1961,7 +1961,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     completed: 0,
                     required: 0,
                     stage: "validation",
-                    message: "Offline rectangle input is invalid.",
+                    message: "MAPBOX_INVALID_OFFLINE_RECT",
                     force: true
                 )
                 return
@@ -1975,7 +1975,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }), nativeWidth > 0, nativeHeight > 0 else {
                 self.sendOfflineFailure(
                     stage: "validation",
-                    message: "Invalid offline rectangle.",
+                    message: "MAPBOX_INVALID_OFFLINE_RECT",
                     command: command,
                     reportProgress: true
                 )
@@ -1990,7 +1990,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                   let maxZoom = MapboxSecurity.zoom(self.doubleOption(options["maxZoom"], defaultValue: 16)), minZoom <= maxZoom else {
                 self.sendOfflineFailure(
                     stage: "validation",
-                    message: "Offline zoom must be between 2 and 18 with minZoom <= maxZoom.",
+                    message: "MAPBOX_INVALID_OFFLINE_ZOOM",
                     command: command,
                     reportProgress: true
                 )
@@ -2000,7 +2000,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard self.styleAllowed(styleUrl) else {
                 self.sendOfflineFailure(
                     stage: "validation",
-                    message: "Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.",
+                    message: "MAPBOX_STYLE_URL_NOT_ALLOWED",
                     command: command,
                     reportProgress: true
                 )
@@ -2011,7 +2011,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard let styleURI = StyleURI(rawValue: styleUrl) else {
                 self.sendOfflineFailure(
                     stage: "validation",
-                    message: "Invalid styleUrl.",
+                    message: "MAPBOX_STYLE_URL_INVALID",
                     command: command,
                     reportProgress: true
                 )
@@ -2071,7 +2071,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         guard !isOfflineDownloading else {
             sendOfflineFailure(
                 stage: "validation",
-                message: "An offline region download is already in progress.",
+                message: "MAPBOX_DOWNLOAD_IN_PROGRESS",
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2081,7 +2081,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
               !regionId.isEmpty, regionId.utf8.count <= 256 else {
             sendOfflineFailure(
                 stage: "validation",
-                message: "Invalid offline radius or region id.",
+                message: "MAPBOX_INVALID_OFFLINE_REQUEST",
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2098,7 +2098,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         guard case .polygon(let regionPolygon) = regionGeometry else {
             sendOfflineFailure(
                 stage: "validation",
-                message: "Offline geometry must be a polygon.",
+                message: "MAPBOX_INVALID_OFFLINE_AREA",
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2112,7 +2112,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
               MapboxSecurity.offlineBounds(south: south, west: west, north: north, east: east, zoom: Double(maxZoom)) else {
             sendOfflineFailure(
                 stage: "validation",
-                message: "Offline region exceeds the geographic or 50000-tile budget.",
+                message: "MAPBOX_REGION_TOO_LARGE",
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2131,7 +2131,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             isOfflineDownloading = false
             sendOfflineFailure(
                 stage: "region-scan",
-                message: sanitizeError(contextMessage: "Failed to read offline regions.", error: error),
+                message: sanitizeError(contextMessage: "MAPBOX_REGION_READ_FAILED", error: error),
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2157,7 +2157,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 self.isOfflineDownloading = false
                 self.sendOfflineFailure(
                     stage: "region-scan",
-                    message: "Timed out while checking existing offline regions.",
+                    message: "MAPBOX_REGION_SCAN_TIMEOUT",
                     command: command,
                     reportProgress: true
                 )
@@ -2174,7 +2174,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                         completed: UInt64(finished ? index : index - 1),
                         required: UInt64(total),
                         stage: finished ? (error == nil ? "store-complete" : "store-error") : "store-start",
-                        message: error == nil ? nil : "A store could not be read; continuing with readable stores.",
+                        message: error == nil ? nil : "MAPBOX_REGION_READ_FAILED",
                         force: true
                     )
                 }
@@ -2189,7 +2189,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     self.isOfflineDownloading = false
                     self.sendOfflineFailure(
                         stage: "region-scan",
-                        message: error ?? "Failed to read offline regions.",
+                        message: self.sanitizeError(code: "MAPBOX_REGION_READ_FAILED", detail: error),
                         command: command,
                         reportProgress: detailedProgress
                     )
@@ -2204,7 +2204,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                         completed: UInt64(stores.count),
                         required: UInt64(stores.count),
                         stage: "region-scan",
-                        message: error == nil ? nil : "Some stores could not be read; continuing with readable stores.",
+                        message: error == nil ? nil : "MAPBOX_REGION_READ_FAILED",
                         force: true
                     )
                 }
@@ -2212,7 +2212,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     self.isOfflineDownloading = false
                     self.sendOfflineFailure(
                         stage: "region-scan",
-                        message: "Offline region limit reached: delete a region before downloading another (maximum \(self.maxOfflineRegions)).",
+                        message: "MAPBOX_REGION_LIMIT_REACHED",
                         command: command,
                         reportProgress: detailedProgress
                     )
@@ -2273,7 +2273,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             isOfflineDownloading = false
             sendOfflineFailure(
                 stage: "storage",
-                message: sanitizeError(contextMessage: "Failed to prepare isolated offline storage.", error: error),
+                message: sanitizeError(contextMessage: "MAPBOX_OFFLINE_STORAGE_FAILED", error: error),
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2298,7 +2298,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             isOfflineDownloading = false
             sendOfflineFailure(
                 stage: "style",
-                message: "Failed to create style pack options.",
+                message: "MAPBOX_STYLE_PACK_DOWNLOAD_FAILED",
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2357,7 +2357,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     self.isOfflineDownloading = false
                     self.sendOfflineFailure(
                         stage: "style",
-                        message: self.sanitizeError(contextMessage: "Failed to download style pack.", error: error),
+                        message: self.sanitizeError(contextMessage: "MAPBOX_STYLE_PACK_DOWNLOAD_FAILED", error: error),
                         command: command,
                         reportProgress: detailedProgress
                     )
@@ -2411,7 +2411,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             isOfflineDownloading = false
             sendOfflineFailure(
                 stage: "tiles",
-                message: "Failed to create tile region options.",
+                message: "MAPBOX_TILE_DOWNLOAD_FAILED",
                 command: command,
                 reportProgress: detailedProgress
             )
@@ -2469,7 +2469,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     } catch {
                         self.sendOfflineFailure(
                             stage: "complete",
-                            message: self.sanitizeError(contextMessage: "Failed to save offline region state.", error: error),
+                            message: self.sanitizeError(contextMessage: "MAPBOX_REGION_STATE_SAVE_FAILED", error: error),
                             command: command,
                             reportProgress: detailedProgress
                         )
@@ -2477,7 +2477,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 case .failure(let error):
                     self.sendOfflineFailure(
                         stage: "tiles",
-                        message: self.sanitizeError(contextMessage: "Failed to download tile region.", error: error),
+                        message: self.sanitizeError(contextMessage: "MAPBOX_TILE_DOWNLOAD_FAILED", error: error),
                         command: command,
                         reportProgress: detailedProgress
                     )
@@ -2517,11 +2517,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     let longitude = self.doubleOption(options["longitude"], defaultValue: 0)
                     let radiusKm = self.doubleOption(options["radiusKm"], defaultValue: 10)
                     guard self.isValidLatitude(latitude), self.isValidLongitude(longitude) else {
-                        self.sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+                        self.sendError("MAPBOX_INVALID_COORDINATES", command)
                         return
                     }
                     guard radiusKm.isFinite, radiusKm >= 0, radiusKm <= self.maxOfflineRadiusKm else {
-                        self.sendError("Invalid offline radius.", command)
+                        self.sendError("MAPBOX_INVALID_OFFLINE_RADIUS", command)
                         return
                     }
                     area = Polygon(
@@ -2534,7 +2534,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 self.sendError(error.message, command)
                 return
             } catch {
-                self.sendError("Invalid offline area.", command)
+                self.sendError("MAPBOX_INVALID_OFFLINE_AREA", command)
                 return
             }
             self.sendOfflineEstimate(area: area, options: options, command: command)
@@ -2548,7 +2548,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
@@ -2560,7 +2560,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard [nativeX, nativeY, nativeWidth, nativeHeight].allSatisfy({
                 $0.isFinite && abs($0) <= 1000000
             }), nativeWidth > 0, nativeHeight > 0 else {
-                self.sendError("Invalid offline rectangle.", command); return
+                self.sendError("MAPBOX_INVALID_OFFLINE_RECT", command); return
             }
             let scale = Double(UIScreen.main.scale)
             let x = nativeX / scale
@@ -2579,11 +2579,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private func sendOfflineEstimate(area: Polygon, options: [String: Any], command: CDVInvokedUrlCommand) {
         guard let minZoom = MapboxSecurity.zoom(doubleOption(options["minZoom"], defaultValue: 10)),
               let maxZoom = MapboxSecurity.zoom(doubleOption(options["maxZoom"], defaultValue: 16)), minZoom <= maxZoom else {
-            sendError("Offline zoom must be between 2 and 18 with minZoom <= maxZoom.", command); return
+            sendError("MAPBOX_INVALID_OFFLINE_ZOOM", command); return
         }
         let bytesPerTile = doubleOption(options["bytesPerTile"], defaultValue: defaultBytesPerTile)
         guard bytesPerTile > 0, bytesPerTile <= maxBytesPerTile else {
-            sendError("bytesPerTile must be a positive number up to 10 MiB.", command); return
+            sendError("MAPBOX_INVALID_BYTES_PER_TILE", command); return
         }
         let box = polygonBounds(area)
         let tileCount = MapboxSecurity.estimatedTileCount(
@@ -2626,7 +2626,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 "availableGB": (Double(available) / 1073741824.0 * 100).rounded() / 100
             ], command)
         } catch {
-            sendError(sanitizeError(contextMessage: "Failed to read available storage.", error: error), command)
+            sendError(sanitizeError(contextMessage: "MAPBOX_STORAGE_READ_FAILED", error: error), command)
         }
     }
 
@@ -2641,7 +2641,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 self.isOfflineDownloading = false
                 if let pending = self.activeDownloadCommand {
                     // JS turns this message into a MAPBOX_OPERATION_CANCELLED error.
-                    self.sendError("Offline download cancelled.", pending)
+                    self.sendError("MAPBOX_DOWNLOAD_CANCELLED", pending)
                 }
             }
             self.activeDownloadCommand = nil
@@ -2656,7 +2656,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         do {
             stores = try offlineRegionStores()
         } catch {
-            sendError(sanitizeError(contextMessage: "Failed to read offline regions.", error: error), command)
+            sendError(sanitizeError(contextMessage: "MAPBOX_REGION_READ_FAILED", error: error), command)
             return
         }
         loadOfflineRegions(stores) { regions, error in
@@ -2678,7 +2678,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                         }
                     ], command)
                 } else {
-                    self.sendError(error ?? "Failed to read offline regions.", command)
+                    self.sendError(self.sanitizeError(code: "MAPBOX_REGION_READ_FAILED", detail: error), command)
                 }
             }
         }
@@ -2694,11 +2694,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let boundsValue: Any? = options["bounds"] is NSNull ? nil : options["bounds"]
         let polygonValue: Any? = options["polygon"] is NSNull ? nil : options["polygon"]
         if boundsValue != nil && polygonValue != nil {
-            throw OfflineAreaError(message: "Pass either bounds or polygon, not both.")
+            throw OfflineAreaError(message: "MAPBOX_BOUNDS_AND_POLYGON_CONFLICT")
         }
         if let value = boundsValue {
             guard let bounds = value as? [String: Any] else {
-                throw OfflineAreaError(message: "bounds must be an object with south, west, north and east.")
+                throw OfflineAreaError(message: "MAPBOX_INVALID_BOUNDS")
             }
             let south = doubleOption(bounds["south"], defaultValue: .nan)
             let west = doubleOption(bounds["west"], defaultValue: .nan)
@@ -2706,10 +2706,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let east = doubleOption(bounds["east"], defaultValue: .nan)
             guard isValidLatitude(south), isValidLatitude(north),
                   isValidLongitude(west), isValidLongitude(east) else {
-                throw OfflineAreaError(message: "Invalid offline bounds: latitudes must be in [-90, 90], longitudes in [-180, 180].")
+                throw OfflineAreaError(message: "MAPBOX_BOUNDS_OUT_OF_RANGE")
             }
             guard south < north, west < east else {
-                throw OfflineAreaError(message: "Invalid offline bounds: south must be less than north and west less than east.")
+                throw OfflineAreaError(message: "MAPBOX_BOUNDS_INVERTED")
             }
             return Polygon([[
                 CLLocationCoordinate2D(latitude: south, longitude: west),
@@ -2723,13 +2723,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard let polygon = value as? [String: Any],
                   polygon["type"] as? String == "Polygon",
                   let rings = polygon["coordinates"] as? [Any], !rings.isEmpty else {
-                throw OfflineAreaError(message: "polygon must be a GeoJSON Polygon with coordinates.")
+                throw OfflineAreaError(message: "MAPBOX_INVALID_POLYGON")
             }
             var out: [[CLLocationCoordinate2D]] = []
             var total = 0
             for ringValue in rings {
                 guard let ring = ringValue as? [Any] else {
-                    throw OfflineAreaError(message: "Each polygon ring must be an array of [longitude, latitude] positions.")
+                    throw OfflineAreaError(message: "MAPBOX_INVALID_POLYGON_RING")
                 }
                 var points: [CLLocationCoordinate2D] = []
                 for positionValue in ring {
@@ -2737,22 +2737,22 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     let lng = position.count >= 2 ? doubleOption(position[0], defaultValue: .nan) : .nan
                     let lat = position.count >= 2 ? doubleOption(position[1], defaultValue: .nan) : .nan
                     guard isValidLongitude(lng), isValidLatitude(lat) else {
-                        throw OfflineAreaError(message: "Invalid polygon position: use [longitude, latitude] within valid ranges.")
+                        throw OfflineAreaError(message: "MAPBOX_INVALID_POLYGON_POSITION")
                     }
                     points.append(CLLocationCoordinate2D(latitude: lat, longitude: lng))
                 }
                 guard let first = points.first, let last = points.last else {
-                    throw OfflineAreaError(message: "Each polygon ring needs at least 3 positions.")
+                    throw OfflineAreaError(message: "MAPBOX_POLYGON_TOO_FEW_POSITIONS")
                 }
                 if first.latitude != last.latitude || first.longitude != last.longitude {
                     points.append(first)
                 }
                 guard points.count >= 4 else {
-                    throw OfflineAreaError(message: "Each polygon ring needs at least 3 positions.")
+                    throw OfflineAreaError(message: "MAPBOX_POLYGON_TOO_FEW_POSITIONS")
                 }
                 total += points.count
                 guard total <= maxOfflinePolygonPoints else {
-                    throw OfflineAreaError(message: "Polygon has too many positions (maximum \(maxOfflinePolygonPoints)).")
+                    throw OfflineAreaError(message: "MAPBOX_POLYGON_TOO_MANY_POSITIONS")
                 }
                 out.append(points)
             }
@@ -2818,7 +2818,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -2835,14 +2835,14 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let longitude = self.doubleOption(options["longitude"], defaultValue: 0)
 
             guard self.isValidLatitude(latitude), self.isValidLongitude(longitude) else {
-                self.sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+                self.sendError("MAPBOX_INVALID_COORDINATES", command)
                 return
             }
 
             let zoom = self.doubleOption(options["zoom"], defaultValue: 13)
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
             guard self.styleAllowed(styleUrl) else {
-                self.sendError("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.", command)
+                self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
                 return
             }
             let styleURI = StyleURI(rawValue: styleUrl) ?? .streets
@@ -2863,10 +2863,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     /// (regions downloaded by older versions).
     private func showDownloadedRegion(regionId: String, options: [String: Any], command: CDVInvokedUrlCommand) {
         guard regionId.utf8.count <= 256 else {
-            sendError("Invalid region id.", command); return
+            sendError("MAPBOX_INVALID_REGION_ID", command); return
         }
         guard pendingStyle == nil else {
-            sendError("A style load is already in progress. Await its completion first.", command)
+            sendError("MAPBOX_STYLE_LOAD_IN_PROGRESS", command)
             return
         }
         let generation = sessionGeneration
@@ -2874,7 +2874,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         if self.activeOfflineRegionId == regionId, let activeStore = self.activeOfflineRegionStore {
             regionStore = activeStore
         } else if self.isOfflineRegionMarkedComplete(regionId) {
-            self.sendError("Open this isolated region with initializeOffline.", command)
+            self.sendError("MAPBOX_REGION_REQUIRES_INITIALIZE_OFFLINE", command)
             return
         } else {
             regionStore = TileStore.default
@@ -2883,7 +2883,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.runForGeneration(generation) {
                 guard case .success(let geometry) = geometryResult,
                       let box = self.geometryBounds(geometry) else {
-                    self.sendError("Offline region '\(regionId)' is not downloaded on this device.", command)
+                    self.sendError("MAPBOX_REGION_NOT_DOWNLOADED", command)
                     return
                 }
                 regionStore.tileRegionMetadata(forId: regionId) { metadataResult in
@@ -2944,7 +2944,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 minZoom: initialCameraMinZoom
             ))
         } catch {
-            sendError("Failed to restore camera bounds: \(error.localizedDescription)", command)
+            sendError("MAPBOX_CAMERA_BOUNDS_RESTORE_FAILED", command)
             return false
         }
         offlineRegionCameraBoundsActive = false
@@ -2957,12 +2957,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         options: [String: Any],
         command: CDVInvokedUrlCommand
     ) {
-        guard let mapView = mapView else { sendError("Map is not initialized.", command); return }
+        guard let mapView = mapView else { sendError("MAPBOX_MAP_NOT_INITIALIZED", command); return }
 
         let savedStyle = (metadata["styleUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let styleUrl = savedStyle ?? options["styleUrl"] as? String ?? StyleURI.streets.rawValue
         guard styleAllowed(styleUrl), let styleURI = StyleURI(rawValue: styleUrl) else {
-            sendError("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.", command)
+            sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
             return
         }
 
@@ -2972,7 +2972,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             latitude = doubleOption(options["latitude"], defaultValue: .nan)
             longitude = doubleOption(options["longitude"], defaultValue: .nan)
             guard isValidLatitude(latitude), isValidLongitude(longitude) else {
-                sendError("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].", command)
+                sendError("MAPBOX_INVALID_COORDINATES", command)
                 return
             }
         }
@@ -2985,7 +2985,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let minZoom = Swift.max(savedMinZoom, configuredMinZoom)
         let maxZoom = Swift.min(savedMaxZoom, configuredMaxZoom)
         guard minZoom <= maxZoom else {
-            sendError("Offline region zoom range conflicts with map camera limits.", command)
+            sendError("MAPBOX_OFFLINE_ZOOM_CONFLICT", command)
             return
         }
         var zoom: Double
@@ -3009,7 +3009,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 minZoom: CGFloat(minZoom)
             ))
         } catch {
-            sendError("Failed to set world camera bounds for offline map: \(error.localizedDescription)", command)
+            sendError("MAPBOX_CAMERA_BOUNDS_SET_FAILED", command)
             return
         }
         offlineRegionCameraBoundsActive = true
@@ -3030,14 +3030,14 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
         guard self.styleAllowed(styleUrl) else {
-            self.sendError("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.", command)
+            self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
             return
         }
         // Keep this region's style pack unless explicitly asked to delete it.
         let deleteStylePack = options["deleteStylePack"] as? Bool ?? false
 
         guard !regionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            sendError("regionId is required.", command)
+            sendError("MAPBOX_REGION_ID_REQUIRED", command)
             return
         }
 
@@ -3048,7 +3048,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         do {
             try setOfflineRegionComplete(regionId, complete: false)
         } catch {
-            sendError(sanitizeError(contextMessage: "Failed to update offline region state.", error: error), command)
+            sendError(sanitizeError(contextMessage: "MAPBOX_REGION_DELETE_FAILED", error: error), command)
             return
         }
 
@@ -3065,7 +3065,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             } catch {
                 MapboxMapsOptions.tileStore = previousTileStore
                 MapboxMapsOptions.dataPath = previousDataPath
-                sendError(sanitizeError(contextMessage: "Failed to prepare offline style deletion.", error: error), command)
+                sendError(sanitizeError(contextMessage: "MAPBOX_REGION_DELETE_FAILED", error: error), command)
                 return
             }
             MapboxMapsOptions.tileStore = previousTileStore
@@ -3647,7 +3647,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
@@ -3675,19 +3675,19 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let mapView = self.mapView else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             let options = command.argument(at: 0) as? [String: Any] ?? [:]
             guard self.validInput(options, command) else { return }
             guard let styleUrl = options["styleUrl"] as? String, !styleUrl.isEmpty else {
-                self.sendError("styleUrl is required", command)
+                self.sendError("MAPBOX_STYLE_URL_REQUIRED", command)
                 return
             }
 
             guard self.styleAllowed(styleUrl) else {
-                self.sendError("Style URL is not allowed.", command); return
+                self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command); return
             }
             let styleURI = StyleURI(rawValue: styleUrl) ?? StyleURI.streets
             self.loadReadyStyle(styleURI, status: "styleChanged", command: command)
@@ -3699,12 +3699,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         rememberCommand(command)
         runForSession {
             guard let map = self.mapView?.mapboxMap else {
-                self.sendError("Map is not initialized.", command)
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
                 return
             }
 
             guard !map.allLayerIdentifiers.isEmpty else {
-                self.sendError("Style is not loaded.", command)
+                self.sendError("MAPBOX_STYLE_NOT_LOADED", command)
                 return
             }
 
@@ -3719,7 +3719,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     with: Data(map.styleJSON.utf8)
                 ) as? [String: Any] else {
                     self.sendError(
-                        "Style inspection failed: Style JSON is not an object.",
+                        "MAPBOX_STYLE_INSPECTION_FAILED",
                         command
                     )
                     return
@@ -3734,7 +3734,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 ], command)
             } catch {
                 self.sendError(
-                    "Style inspection failed: \(error.localizedDescription)",
+                    "MAPBOX_STYLE_INSPECTION_FAILED",
                     command
                 )
             }
@@ -3798,23 +3798,23 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     }
 
     private func loadReadyStyle(_ uri: StyleURI, status: String?, command: CDVInvokedUrlCommand) {
-        guard let mapView = mapView else { sendError("Map is not initialized.", command); return }
+        guard let mapView = mapView else { sendError("MAPBOX_MAP_NOT_INITIALIZED", command); return }
         guard pendingStyle == nil else {
-            sendError("A style load is already in progress. Await its completion first.", command)
+            sendError("MAPBOX_STYLE_LOAD_IN_PROGRESS", command)
             return
         }
         let request = StyleRequest(view: mapView, command: command, status: status)
         pendingStyle = request
         let timeout = DispatchWorkItem { [weak self, weak request] in
             guard let request = request else { return }
-            self?.finishStyle(request, error: "Style loading timed out after 30 seconds.")
+            self?.finishStyle(request, error: "MAPBOX_STYLE_LOAD_TIMEOUT")
         }
         request.timeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
         mapView.mapboxMap.loadStyle(uri) { [weak self, weak request] error in
             DispatchQueue.main.async {
                 guard let request = request else { return }
-                self?.finishStyle(request, error: error == nil ? nil : "Map style failed to load.")
+                self?.finishStyle(request, error: error == nil ? nil : "MAPBOX_STYLE_LOAD_FAILED")
             }
         }
     }
@@ -3825,11 +3825,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         command: CDVInvokedUrlCommand
     ) {
         guard let mapView = mapView else {
-            sendError("Map is not initialized.", command)
+            sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
             return
         }
         guard pendingStyle == nil else {
-            sendError("A style load is already in progress. Await its completion first.", command)
+            sendError("MAPBOX_STYLE_LOAD_IN_PROGRESS", command)
             return
         }
 
@@ -3842,14 +3842,14 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         pendingStyle = request
         let timeout = DispatchWorkItem { [weak self, weak request] in
             guard let request = request else { return }
-            self?.finishStyle(request, error: "Style loading timed out after 30 seconds.")
+            self?.finishStyle(request, error: "MAPBOX_STYLE_LOAD_TIMEOUT")
         }
         request.timeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
         mapView.mapboxMap.loadStyle(styleJSON) { [weak self, weak request] error in
             DispatchQueue.main.async {
                 guard let request = request else { return }
-                self?.finishStyle(request, error: error == nil ? nil : "Map style failed to load.")
+                self?.finishStyle(request, error: error == nil ? nil : "MAPBOX_STYLE_LOAD_FAILED")
             }
         }
     }
@@ -3879,7 +3879,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         streamCallbacks.removeAll()
         for (id, stream) in pending {
             if stream { releaseCallback(id) }
-            else { sendError("Map closed; operation cancelled.", callbackId: id) }
+            else { sendError("MAPBOX_OPERATION_CANCELLED", callbackId: id) }
         }
         cancelCurrentDownload()
         markerIcons.cancelAll()
@@ -4046,7 +4046,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         guard JSONSerialization.isValidJSONObject(options),
               let data = try? JSONSerialization.data(withJSONObject: options),
               data.count <= MapboxSecurity.maxInputBytes else {
-            sendError("Map input exceeds the 4 MiB limit or is invalid.", command)
+            sendError("MAPBOX_INPUT_TOO_LARGE", command)
             return false
         }
         return true
@@ -4419,6 +4419,20 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private func sanitizeError(contextMessage: String, error: Error) -> String {
         NSLog("MapboxPlugin: %@", contextMessage)
         return contextMessage
+    }
+
+    // Logs the detail for developers and returns only the code for the app.
+    private func sanitizeError(code: String, detail: String?) -> String {
+        if let detail = detail { NSLog("MapboxPlugin: %@ %@", code, detail) }
+        return code
+    }
+
+    // The app receives only error codes. An error whose description is already a code (as the
+    // validation helpers throw) keeps it; any other error becomes the fallback code.
+    func errorCode(_ error: Error, fallback: String) -> String {
+        let description = error.localizedDescription
+        return description.range(of: "^MAPBOX_[A-Z0-9_]+$", options: .regularExpression) != nil
+            ? description : fallback
     }
 
     private func colorOption(_ value: Any?, defaultColor: UIColor) -> UIColor {

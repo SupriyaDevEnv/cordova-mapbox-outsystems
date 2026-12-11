@@ -1,20 +1,26 @@
 var nativeExec = require('cordova/exec');
 var callbacks = new Set();
 var lifecycleGeneration = 0;
+// Every failure reaches the app as one error code string, such as 'MAPBOX_TOKEN_MISSING'.
+// No message text is ever passed on.
+var CANCELLATION_CODES = {
+  MAPBOX_OPERATION_CANCELLED: true,
+  MAPBOX_LOCATION_REQUEST_CANCELLED: true,
+  MAPBOX_LOCATION_REQUEST_SUPERSEDED: true,
+  MAPBOX_DOWNLOAD_CANCELLED: true
+};
 function isCancellationError(error) {
-  var message = typeof error === 'string' ? error : error && error.message;
-  return !!(error && error.code === 'MAPBOX_OPERATION_CANCELLED') ||
-    message === 'Map closed; operation cancelled.' ||
-    message === 'Location request was cancelled.' ||
-    message === 'Location request superseded.' ||
-    message === 'Offline download cancelled.';
+  return typeof error === 'string' && CANCELLATION_CODES[error] === true;
 }
-function cancellationError(action, message) {
-  var error = new Error(message || 'Map closed; operation cancelled.');
-  error.name = 'MapboxCancellationError';
-  error.code = 'MAPBOX_OPERATION_CANCELLED';
-  error.action = action;
-  return error;
+function cancellationError() {
+  return 'MAPBOX_OPERATION_CANCELLED';
+}
+// Turns anything that is not already an error code (an exception, Cordova's own status
+// text) into a code, so the app never receives message text.
+function errorCode(value) {
+  if (typeof value === 'string' && /^MAPBOX_[A-Z0-9_]+$/.test(value)) return value;
+  if (value === 'Invalid action') return 'MAPBOX_INVALID_ACTION';
+  return 'MAPBOX_INTERNAL_ERROR';
 }
 function exec(success, error, service, action, args) {
   callbacks.forEach(function (previous) {
@@ -31,12 +37,9 @@ function exec(success, error, service, action, args) {
   }
   try {
     nativeExec(function (value) { finish(success, value); }, function (value) {
-      if (isCancellationError(value)) {
-        value = cancellationError(action, typeof value === 'string' ? value : value.message);
-      }
-      record.stream = false; finish(error, value);
+      record.stream = false; finish(error, errorCode(value));
     }, service, action, args);
-  } catch (e) { record.stream = false; finish(error, e); }
+  } catch (e) { record.stream = false; finish(error, errorCode(e)); }
 }
 function cancelCallbacks() {
   var old = Array.from(callbacks);
@@ -45,7 +48,7 @@ function cancelCallbacks() {
     callbacks.delete(record);
     record.active = false;
     if (!record.stream && record.error) {
-      try { record.error(cancellationError(record.action)); }
+      try { record.error(cancellationError()); }
       catch (e) { if (typeof console !== 'undefined') console.warn('Mapbox cancellation callback failed.', e); }
     }
   });
@@ -67,11 +70,11 @@ function validateCameraZoomBounds(options) {
   ['minZoom', 'maxZoom'].forEach(function (key) {
     var value = options[key];
     if (value != null && (typeof value !== 'number' || !isFinite(value) || value < 0 || value > 25.5)) {
-      throw new Error(key + ' must be a finite number between 0 and 25.5.');
+      throw 'MAPBOX_INVALID_ZOOM';
     }
   });
   if (options.minZoom != null && options.maxZoom != null && options.minZoom > options.maxZoom) {
-    throw new Error('minZoom must be less than or equal to maxZoom.');
+    throw 'MAPBOX_INVALID_ZOOM_RANGE';
   }
 }
 
@@ -144,9 +147,9 @@ var OFFLINE_AREA_ACTIONS = {
 function applyOfflineDetail(options) {
   if (options.detail == null) return options;
   if (!Object.prototype.hasOwnProperty.call(OFFLINE_DETAIL_MAX_ZOOM, options.detail)) {
-    throw new Error("detail must be 'low', 'medium' or 'high'.");
+    throw 'MAPBOX_INVALID_OFFLINE_DETAIL';
   }
-  if (options.maxZoom != null) throw new Error('Pass either detail or maxZoom, not both.');
+  if (options.maxZoom != null) throw 'MAPBOX_DETAIL_AND_MAXZOOM_CONFLICT';
   var copy = {};
   Object.keys(options).forEach(function (key) { copy[key] = options[key]; });
   copy.maxZoom = OFFLINE_DETAIL_MAX_ZOOM[options.detail];
@@ -160,17 +163,17 @@ function call(action, args) {
         args = [applyOfflineDetail(args[0])].concat(args.slice(1));
       }
       var json = JSON.stringify(args || []);
-      if (utf8Length(json) > 4 * 1024 * 1024) throw new Error('Map input exceeds the 4 MiB limit.');
+      if (utf8Length(json) > 4 * 1024 * 1024) throw 'MAPBOX_INPUT_TOO_LARGE';
       var options = (args || [])[0] || {};
       if (OFFLINE_AREA_ACTIONS[action]) {
         var minZoom = options.minZoom === undefined ? 10 : Number(options.minZoom);
         var maxZoom = options.maxZoom === undefined ? 16 : Number(options.maxZoom);
         if (!isFinite(minZoom) || !isFinite(maxZoom) || minZoom < 2 || maxZoom > 18 || minZoom > maxZoom) {
-          throw new Error('Offline zoom must be between 2 and 18 with minZoom <= maxZoom.');
+          throw 'MAPBOX_INVALID_OFFLINE_ZOOM';
         }
       }
     } catch (error) {
-      reject(error);
+      reject(errorCode(error));
       return;
     }
     exec(resolve, reject, SERVICE, action, args || []);
@@ -225,7 +228,7 @@ function sendMarkerBatches(base, markers, lifecycle) {
   var chain = Promise.resolve();
   batches.forEach(function (batch, number) {
     chain = chain.then(function () {
-      if (lifecycle !== lifecycleGeneration) throw cancellationError('loadMarkers');
+      if (lifecycle !== lifecycleGeneration) throw cancellationError();
       var request = Object.assign({}, base);
       if (number > 0) request.replace = false;
       request.markers = batch.items.map(function (entry) { return entry.marker; });
@@ -258,7 +261,7 @@ function loadMarkersWithImages(options) {
       return entry;
     });
   } catch (error) {
-    return Promise.reject(error);
+    return Promise.reject(errorCode(error));
   }
 
   var base = {};
@@ -297,7 +300,7 @@ function applyMarkerImages(work, base, keys, token, lifecycle) {
     lastFlush = now();
     if (!group.length) return;
     sending = sending.then(function () {
-      if (lifecycle !== lifecycleGeneration) throw cancellationError('loadMarkers');
+      if (lifecycle !== lifecycleGeneration) throw cancellationError();
       // Checked when sending: the screen may have changed these markers meanwhile.
       var live = group.filter(current);
       if (!live.length) return undefined;
@@ -334,7 +337,7 @@ function applyMarkerImages(work, base, keys, token, lifecycle) {
     flush();
     return sending;
   }).then(function () {
-    if (lifecycle !== lifecycleGeneration) throw cancellationError('loadMarkers');
+    if (lifecycle !== lifecycleGeneration) throw cancellationError();
     if (failure) throw failure;
     return undefined;
   });
@@ -364,7 +367,7 @@ function startMap(action, options) {
   try {
     validateCameraZoomBounds(options);
   } catch (error) {
-    return Promise.reject(error);
+    return Promise.reject(errorCode(error));
   }
   // Work on a copy so the caller's options object is never changed.
   options = Object.assign({}, options);
@@ -378,7 +381,7 @@ function startMap(action, options) {
     options.behindWebView === true;
   var controlsOnly = options.autoTouchRouting === false;
   return call(action, [options]).then(function (result) {
-    if (lifecycle !== lifecycleGeneration) throw cancellationError(action);
+    if (lifecycle !== lifecycleGeneration) throw cancellationError();
     if (typeof window !== 'undefined' && window.cordova &&
         /^(android|ios)$/.test(window.cordova.platformId)) observeNativeClose(lifecycle);
     if (!automatic || generation !== touchGeneration) return result;
@@ -386,7 +389,7 @@ function startMap(action, options) {
     touchRegions = start(window, function (rects) { return call('setTouchableRects', [rects]); },
       { controlsOnly: controlsOnly });
     return touchRegions.ready.then(function () {
-      if (lifecycle !== lifecycleGeneration) throw cancellationError(action);
+      if (lifecycle !== lifecycleGeneration) throw cancellationError();
       return result;
     });
   });
@@ -426,7 +429,7 @@ var api = {
   // Opens only a region already downloaded on this device (see README).
   initializeOffline: function (options) {
     if (!options || typeof options.regionId !== 'string' || !options.regionId.trim()) {
-      return Promise.reject(new Error('regionId is required.'));
+      return Promise.reject('MAPBOX_REGION_ID_REQUIRED');
     }
     return startMap('initializeOffline', Object.assign({}, options, { behindWebView: true }));
   },
@@ -593,9 +596,9 @@ var api = {
     var lifecycle = lifecycleGeneration;
     return markerImages().prepare(window, options, markerImages().ADD_KEYS, {},
       markerLabel(options.id, null)).then(function (prepared) {
-      if (lifecycle !== lifecycleGeneration) throw cancellationError('addMarker');
+      if (lifecycle !== lifecycleGeneration) throw cancellationError();
       return call('addMarker', [prepared]);
-    });
+    }).catch(function (error) { throw errorCode(error); });
   },
 
   loadMarkers: function (markers, options) {
@@ -603,7 +606,7 @@ var api = {
     options.markers = markers || [];
     var MAX_MARKERS = 10000;
     if (options.markers.length > MAX_MARKERS) {
-      return Promise.reject(new Error('Too many markers: maximum allowed is ' + MAX_MARKERS + '.'));
+      return Promise.reject('MAPBOX_TOO_MANY_MARKERS');
     }
     if (options.replace === false) {
       if (Array.isArray(options.markers)) {
@@ -616,7 +619,7 @@ var api = {
         !hasBinaryFields(options.markers, 'ImageBinary', 'ImageMimeType')) {
       return call('loadMarkers', [options]);
     }
-    return loadMarkersWithImages(options);
+    return loadMarkersWithImages(options).catch(function (error) { throw errorCode(error); });
   },
 
   // Returns a Promise; optional callbacks also support Cordova/OutSystems callers.
@@ -624,7 +627,7 @@ var api = {
     if (typeof markerId === 'string' && markerId.length > 0) forgetPendingMarkerImages([markerId]);
     var request = typeof markerId === 'string' && markerId.length > 0
       ? call('removeMarker', [{ id: markerId }])
-      : Promise.reject(new Error('markerId must be a non-empty string.'));
+      : Promise.reject('MAPBOX_MARKER_ID_REQUIRED');
     return request.then(success, error);
   },
 
@@ -636,15 +639,13 @@ var api = {
   loadBoundaries: function (boundaries, options) {
     if (typeof boundaries === 'string') {
       if (utf8Length(boundaries) > 4 * 1024 * 1024) {
-        return Promise.reject(new Error('Boundary input is too large.'));
+        return Promise.reject('MAPBOX_BOUNDARY_INPUT_TOO_LARGE');
       }
 
       try {
         boundaries = JSON.parse(boundaries);
       } catch (error) {
-        return Promise.reject(new Error(
-          'Invalid boundaries JSON: ' + (error.message || 'Invalid JSON.')
-        ));
+        return Promise.reject('MAPBOX_INVALID_BOUNDARY_JSON');
       }
     }
 
@@ -655,21 +656,19 @@ var api = {
     }
 
     if (!Array.isArray(boundaries)) {
-      return Promise.reject(new Error(
-        'Invalid payload. Expected a boundaries array.'
-      ));
+      return Promise.reject('MAPBOX_INVALID_BOUNDARY_PAYLOAD');
     }
 
     var MAX_BOUNDARIES = 1000;
     if (boundaries.length > MAX_BOUNDARIES) {
-      return Promise.reject(new Error('Too many boundaries: maximum allowed is ' + MAX_BOUNDARIES + '.'));
+      return Promise.reject('MAPBOX_TOO_MANY_BOUNDARIES');
     }
 
     var vertices = 0;
     for (var i = 0; i < boundaries.length; i++) {
       var geometry = boundaries[i] && boundaries[i].geometry;
       vertices += Array.isArray(geometry) ? geometry.length : 0;
-      if (vertices > 20000) return Promise.reject(new Error('Too many boundary vertices: maximum total is 20000.'));
+      if (vertices > 20000) return Promise.reject('MAPBOX_TOO_MANY_BOUNDARY_VERTICES');
     }
 
     options = Object.assign({}, options || {});
@@ -763,20 +762,18 @@ var api = {
   loadPath: function (pathData, options) {
     options = Object.assign({}, options);
     if (typeof pathData === 'string') {
-      if (utf8Length(pathData) > 4 * 1024 * 1024) return Promise.reject(new Error('Path input is too large.'));
+      if (utf8Length(pathData) > 4 * 1024 * 1024) return Promise.reject('MAPBOX_PATH_INPUT_TOO_LARGE');
       try {
         pathData = JSON.parse(pathData);
       } catch (error) {
-        return Promise.reject(new Error(
-          'Failed to parse path data: ' + (error.message || 'Invalid JSON.')
-        ));
+        return Promise.reject('MAPBOX_INVALID_PATH_JSON');
       }
     }
     if (!pathData || !Array.isArray(pathData.points)) {
-      return Promise.reject(new Error('Path data must have a "points" array.'));
+      return Promise.reject('MAPBOX_PATH_POINTS_MISSING');
     }
     if (pathData.points.length < 2 || pathData.points.length > 20000) {
-      return Promise.reject(new Error('A path requires between 2 and 20000 points.'));
+      return Promise.reject('MAPBOX_INVALID_PATH_POINT_COUNT');
     }
     // Style and segments may sit on the path object itself, as documented; an
     // explicit second argument still wins.

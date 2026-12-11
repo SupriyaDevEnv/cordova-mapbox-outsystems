@@ -13,7 +13,7 @@ test('accepts attributes in any order', () => {
 });
 
 test('rejects secret sk tokens', () => {
-  assert.throws(() => verify(pref('sk.abc.def')), /public pk\.\* token/);
+  assert.throws(() => verify(pref('sk.abc.def')), /MAPBOX_SECRET_TOKEN_IN_BUILD/);
 });
 
 test('rejects secret tokens written with XML entities', () => {

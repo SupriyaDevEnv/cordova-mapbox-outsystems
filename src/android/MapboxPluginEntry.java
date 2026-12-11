@@ -120,7 +120,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
     private static final String OFFLINE_REGION_COMPLETE_MARKER = ".complete";
     private static final int MAX_MARKERS = 10000;
     private static final String MARKER_IMAGE_NOT_ALLOWED =
-        "Marker imageUrl must be an HTTPS URL on an allowed host or a base64 image data URI up to 256 KiB.";
+        "MAPBOX_MARKER_IMAGE_NOT_ALLOWED";
     private static final int MAX_BOUNDARIES = 1000;
     private static final double MAX_OFFLINE_RADIUS_KM = 50.0;
     // Stored offline regions; each is already limited to about 50,000 tiles.
@@ -344,7 +344,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
         if (!"close".equals(action) && !"initialize".equals(action)
                 && !"initializeOffline".equals(action)) sessionCallbacks.add(callbackContext);
         if (args.toString().length() > MapboxSecurity.MAX_INPUT_CHARS) {
-            callbackContext.error("Map input exceeds the 4 MiB limit.");
+            callbackContext.error("MAPBOX_INPUT_TOO_LARGE");
             return true;
         }
         JSONObject options = args.optJSONObject(0);
@@ -366,7 +366,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
                     result.put("class", "MapboxPluginEntry");
                     callbackContext.success(result);
                 } catch (Exception e) {
-                    callbackContext.error(e.getMessage());
+                    callbackContext.error(errorCode(e, "MAPBOX_INTERNAL_ERROR"));
                 }
                 return true;
             case "getMapboxVersion":
@@ -572,11 +572,11 @@ public class MapboxPluginEntry extends CordovaPlugin {
         if (options.isNull(key)) return null;
         Object value = options.opt(key);
         if (!(value instanceof Number)) {
-            throw new IllegalArgumentException(key + " must be a finite number between 0 and 25.5.");
+            throw new IllegalArgumentException("MAPBOX_INVALID_ZOOM");
         }
         double zoom = ((Number) value).doubleValue();
         if (Double.isNaN(zoom) || Double.isInfinite(zoom) || zoom < 0 || zoom > 25.5) {
-            throw new IllegalArgumentException(key + " must be a finite number between 0 and 25.5.");
+            throw new IllegalArgumentException("MAPBOX_INVALID_ZOOM");
         }
         return zoom;
     }
@@ -589,16 +589,16 @@ public class MapboxPluginEntry extends CordovaPlugin {
                 minZoom = optionalCameraZoom(options, "minZoom");
                 maxZoom = optionalCameraZoom(options, "maxZoom");
                 if (minZoom != null && maxZoom != null && minZoom > maxZoom) {
-                    throw new IllegalArgumentException("minZoom must be less than or equal to maxZoom.");
+                    throw new IllegalArgumentException("MAPBOX_INVALID_ZOOM_RANGE");
                 }
             } catch (IllegalArgumentException error) {
-                callback.error(error.getMessage());
+                callback.error(errorCode(error, "MAPBOX_INVALID_ZOOM"));
                 return;
             }
             try {
                 String token = getAccessToken();
                 if (token.isEmpty()) {
-                    callback.error("A public pk.* Mapbox token is required. Configure MAPBOX_ACCESS_TOKEN in OutSystems Extensibility Configuration.");
+                    callback.error("MAPBOX_TOKEN_MISSING");
                     return;
                 }
 
@@ -606,7 +606,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
 
                 String styleUrl = options.optString("styleUrl", Style.MAPBOX_STREETS);
             if (!styleAllowed(styleUrl)) {
-                callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+                callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
                 return;
             }
                 double latitude = options.optDouble("latitude", 0.0);
@@ -616,7 +616,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
                 double pitch = finiteOption(options, "pitch", 0.0);
 
                 if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
-                    callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                    callback.error("MAPBOX_INVALID_COORDINATES");
                     return;
                 }
 
@@ -641,7 +641,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
                     if (maxZoom != null) bounds.maxZoom(maxZoom);
                     if (mapView.getMapboxMap().setBounds(bounds.build()).isError()) {
                         closeInternal();
-                        callback.error("Camera zoom bounds conflict with the map's default bounds.");
+                        callback.error("MAPBOX_ZOOM_BOUNDS_CONFLICT");
                         return;
                     }
                 }
@@ -748,7 +748,7 @@ if (gestures != null) {
 
                 loadReadyStyle(styleUrl, "initialized", callback);
             } catch (Throwable e) {
-                callback.error(sanitizeError("Failed to initialize Mapbox map.", e));
+                callback.error(sanitizeError("MAPBOX_MAP_INIT_FAILED", e));
                 closeInternal();
             }
         });
@@ -781,7 +781,7 @@ if (gestures != null) {
     private File offlineRegionRoot(boolean create) throws IOException {
         File root = new File(cordova.getActivity().getNoBackupFilesDir(), OFFLINE_REGION_ROOT);
         if (create && !root.isDirectory() && !root.mkdirs()) {
-            throw new IOException("Unable to create offline region storage.");
+            throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
         }
         return root;
     }
@@ -799,14 +799,14 @@ if (gestures != null) {
             for (byte value : digest) key.append(String.format(Locale.ROOT, "%02x", value & 0xff));
             return key.toString();
         } catch (Exception error) {
-            throw new IllegalStateException("Unable to create offline region storage key.", error);
+            throw new IllegalStateException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE", error);
         }
     }
 
     private File offlineRegionDirectory(String regionId, boolean create) throws IOException {
         File directory = new File(offlineRegionRoot(create), offlineRegionKey(regionId));
         if (create && !directory.isDirectory() && !directory.mkdirs()) {
-            throw new IOException("Unable to create offline region storage.");
+            throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
         }
         return directory;
     }
@@ -824,7 +824,7 @@ if (gestures != null) {
     private String offlineRegionDataPath(String regionId) throws IOException {
         File dataPath = new File(offlineRegionDirectory(regionId, true), "map-data");
         if (!dataPath.isDirectory() && !dataPath.mkdirs()) {
-            throw new IOException("Unable to create offline region map cache.");
+            throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
         }
         return dataPath.getAbsolutePath();
     }
@@ -841,10 +841,10 @@ if (gestures != null) {
         File marker = new File(offlineRegionDirectory(regionId, true), OFFLINE_REGION_COMPLETE_MARKER);
         if (complete) {
             if (!marker.exists() && !marker.createNewFile()) {
-                throw new IOException("Unable to mark the offline region as complete.");
+                throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
             }
         } else if (marker.exists() && !marker.delete()) {
-            throw new IOException("Unable to reset the offline region download state.");
+            throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
         }
     }
 
@@ -902,29 +902,29 @@ if (gestures != null) {
                 minZoom = optionalCameraZoom(options, "minZoom");
                 maxZoom = optionalCameraZoom(options, "maxZoom");
                 if (minZoom != null && maxZoom != null && minZoom > maxZoom) {
-                    throw new IllegalArgumentException("minZoom must be less than or equal to maxZoom.");
+                    throw new IllegalArgumentException("MAPBOX_INVALID_ZOOM_RANGE");
                 }
             } catch (IllegalArgumentException error) {
-                callback.error(error.getMessage());
+                callback.error(errorCode(error, "MAPBOX_INVALID_ZOOM"));
                 return;
             }
             final String regionId = options.optString("regionId", "").trim();
             if (regionId.isEmpty()) {
-                callback.error("regionId is required.");
+                callback.error("MAPBOX_REGION_ID_REQUIRED");
                 return;
             }
             if (regionId.length() > 256) {
-                callback.error("Invalid region id.");
+                callback.error("MAPBOX_INVALID_REGION_ID");
                 return;
             }
             final String token = getAccessToken();
             if (token.isEmpty()) {
-                callback.error("A public pk.* Mapbox token is required. Configure MAPBOX_ACCESS_TOKEN in OutSystems Extensibility Configuration.");
+                callback.error("MAPBOX_TOKEN_MISSING");
                 return;
             }
 
             if (!isOfflineRegionMarkedComplete(regionId)) {
-                callback.error("Offline region '" + regionId + "' is not isolated on this device. Download it again.");
+                callback.error("MAPBOX_REGION_NOT_ISOLATED");
                 return;
             }
 
@@ -934,17 +934,17 @@ if (gestures != null) {
                 regionStore.getTileRegionGeometry(regionId, result ->
                     cordova.getActivity().runOnUiThread(() -> {
                         if (generation != sessionGeneration) {
-                            callback.error("Map closed; operation cancelled.");
+                            callback.error("MAPBOX_OPERATION_CANCELLED");
                             return;
                         }
                         if (!result.isValue()) {
-                            callback.error("Offline region '" + regionId + "' is not downloaded on this device.");
+                            callback.error("MAPBOX_REGION_NOT_DOWNLOADED");
                             return;
                         }
                         openOfflineMapView(regionId, options, minZoom, maxZoom, token, regionStore, callback);
                     }));
             } catch (Throwable error) {
-                callback.error(sanitizeError("Failed to initialize the offline map.", error));
+                callback.error(sanitizeError("MAPBOX_OFFLINE_MAP_INIT_FAILED", error));
             }
         });
     }
@@ -996,7 +996,7 @@ if (gestures != null) {
                 if (maxZoom != null) bounds.maxZoom(maxZoom);
                 if (mapView.getMapboxMap().setBounds(bounds.build()).isError()) {
                     closeInternal();
-                    callback.error("Camera zoom bounds conflict with the map's default bounds.");
+                    callback.error("MAPBOX_ZOOM_BOUNDS_CONFLICT");
                     return;
                 }
             }
@@ -1094,7 +1094,7 @@ gestures.addOnMoveListener(moveGestureListener);
 
             showDownloadedRegion(regionId, options, callback);
         } catch (Throwable e) {
-            callback.error(sanitizeError("Failed to initialize the offline map.", e));
+            callback.error(sanitizeError("MAPBOX_OFFLINE_MAP_INIT_FAILED", e));
             closeInternal();
         }
     }
@@ -1133,7 +1133,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void setViewport(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (rootView == null) {
-                callback.error("Map is not initialized in setviewport.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1146,7 +1146,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void resizeMap(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (rootView == null || mapView == null) {
-                callback.error("Map is not initialized in resizemap.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1207,7 +1207,7 @@ gestures.addOnMoveListener(moveGestureListener);
 
         if (rects.length() > maxRects) {
             callback.error(
-                "Too many touchable rects. Maximum is " + maxRects + "."
+                "MAPBOX_TOO_MANY_TOUCH_REGIONS"
             );
             return;
         }
@@ -1240,7 +1240,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void setCamera(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized in setcamera.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1248,7 +1248,7 @@ gestures.addOnMoveListener(moveGestureListener);
             double setCamLat = options.optDouble("latitude", currentCenter.latitude());
             double setCamLng = options.optDouble("longitude", currentCenter.longitude());
             if (!isValidLatitude(setCamLat) || !isValidLongitude(setCamLng)) {
-                callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
             }
 
@@ -1266,7 +1266,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void flyTo(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized in flyto.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1274,13 +1274,13 @@ gestures.addOnMoveListener(moveGestureListener);
             double flyLat = options.optDouble("latitude", currentCenter.latitude());
             double flyLng = options.optDouble("longitude", currentCenter.longitude());
             if (!isValidLatitude(flyLat) || !isValidLongitude(flyLng)) {
-                callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
             }
 
             CameraAnimationsPlugin cameraAnimations = mapView.getPlugin(Plugin.MAPBOX_CAMERA_PLUGIN_ID);
             if (cameraAnimations == null) {
-                callback.error("Camera animations plugin is not available.");
+                callback.error("MAPBOX_CAMERA_ANIMATION_UNAVAILABLE");
                 return;
             }
 
@@ -1304,7 +1304,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void enableUserLocation(CallbackContext callback) {
         runForSession(() -> {
             LocationComponentPlugin location =
-                readyLocationComponent(callback, "Map is not initialized in enableuserlocation.");
+                readyLocationComponent(callback, "MAPBOX_MAP_NOT_INITIALIZED");
             if (location == null) return;
 
             if (smoothedLocationProvider == null) {
@@ -1353,12 +1353,12 @@ gestures.addOnMoveListener(moveGestureListener);
             return null;
         }
         if (!hasLocationPermission()) {
-            callback.error("Location permission is not granted.");
+            callback.error("MAPBOX_LOCATION_PERMISSION_DENIED");
             return null;
         }
         LocationComponentPlugin location = mapView.getPlugin(Plugin.MAPBOX_LOCATION_COMPONENT_PLUGIN_ID);
         if (location == null) {
-            callback.error("Location component is not available.");
+            callback.error("MAPBOX_LOCATION_COMPONENT_UNAVAILABLE");
         }
         return location;
     }
@@ -1366,7 +1366,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void setDeviceHeadingEnabled(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             LocationComponentPlugin location =
-                readyLocationComponent(callback, "Map is not initialized setDeviceHeadingEnabled.");
+                readyLocationComponent(callback, "MAPBOX_MAP_NOT_INITIALIZED");
             if (location == null) return;
 
             boolean enabled = options.optBoolean("enabled", true);
@@ -1384,7 +1384,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void setHeadingFollowMode(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized setHeadingFollowMode.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1405,13 +1405,13 @@ gestures.addOnMoveListener(moveGestureListener);
 
         sensorManager = (SensorManager) cordova.getActivity().getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager == null) {
-            callback.error("Device sensor manager is not available.");
+            callback.error("MAPBOX_SENSOR_MANAGER_UNAVAILABLE");
             return;
         }
 
         Sensor rotationVectorSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         if (rotationVectorSensor == null) {
-            callback.error("Device rotation sensor is not available.");
+            callback.error("MAPBOX_HEADING_SENSOR_UNAVAILABLE");
             return;
         }
 
@@ -1502,7 +1502,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void setUserTrackingEnabled(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized setUserTrackingEnabled.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1528,7 +1528,7 @@ gestures.addOnMoveListener(moveGestureListener);
         }
         String name = options.optString("trackingProfile", "");
         if (!LocationJitterFilter.isKnownProfile(name)) {
-            callback.error("Invalid trackingProfile: use \"walking\", \"cycling\" or \"driving\".");
+            callback.error("MAPBOX_INVALID_TRACKING_PROFILE");
             return false;
         }
         locationFilter.setProfile(LocationJitterFilter.profileNamed(name));
@@ -1656,7 +1656,7 @@ gestures.addOnMoveListener(moveGestureListener);
         ensureLocationUpdates(new LocationStartCallback() {
             public void ready() {
                 if (request != trackingRequestGeneration) {
-                    callback.error("Location request was cancelled.");
+                    callback.error("MAPBOX_LOCATION_REQUEST_CANCELLED");
                     return;
                 }
                 isUserTrackingEnabled = true;
@@ -1670,12 +1670,12 @@ gestures.addOnMoveListener(moveGestureListener);
     }
 
     private String locationServiceProblem() {
-        if (!hasLocationPermission()) return "Location permission is not granted.";
+        if (!hasLocationPermission()) return "MAPBOX_LOCATION_PERMISSION_DENIED";
         LocationManager manager = (LocationManager) cordova.getActivity().getSystemService(Context.LOCATION_SERVICE);
-        if (manager == null) return "Device location manager is not available.";
+        if (manager == null) return "MAPBOX_LOCATION_SERVICE_UNAVAILABLE";
         if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
                 && !manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-            return "Location provider is not enabled.";
+            return "MAPBOX_LOCATION_DISABLED";
         }
         return null;
     }
@@ -1726,7 +1726,7 @@ gestures.addOnMoveListener(moveGestureListener);
         subscriptionTimeout = () -> {
             if (trackingGeneration == sessionGeneration && fusedLocationCallback == subscription
                     && !locationSubscriptionReady) {
-                stopSharedLocationUpdates("Location subscription did not start within 15 seconds.");
+                stopSharedLocationUpdates("MAPBOX_LOCATION_START_TIMEOUT");
             }
         };
         locationWaitHandler.postDelayed(subscriptionTimeout, LOCATION_WAIT_MS);
@@ -1757,11 +1757,11 @@ gestures.addOnMoveListener(moveGestureListener);
                 })
                 .addOnFailureListener(error -> {
                     if (trackingGeneration != sessionGeneration || fusedLocationCallback != subscription) return;
-                    stopSharedLocationUpdates("Location subscription failed: " + error.getClass().getSimpleName()
-                        + (error.getMessage() == null ? "" : ": " + error.getMessage()));
+                    Log.w("MapboxPlugin", "Location subscription failed", error);
+                    stopSharedLocationUpdates("MAPBOX_LOCATION_SUBSCRIPTION_FAILED");
                 });
         } catch (SecurityException error) {
-            stopSharedLocationUpdates("Location permission is not granted.");
+            stopSharedLocationUpdates("MAPBOX_LOCATION_PERMISSION_DENIED");
         }
     }
 
@@ -1921,7 +1921,7 @@ gestures.addOnMoveListener(moveGestureListener);
         isCameraFollowingUser = true;    
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized  moveToCurrentLocation.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -1929,7 +1929,7 @@ gestures.addOnMoveListener(moveGestureListener);
             moveToCurrentLocationZoom = finiteOption(options, "zoom", 0.0);
 
             if (!hasLocationPermission()) {
-                callback.error("Location permission is not granted.");
+                callback.error("MAPBOX_LOCATION_PERMISSION_DENIED");
                 return;
             }
 
@@ -1938,20 +1938,20 @@ gestures.addOnMoveListener(moveGestureListener);
     }
 
     private String recenterLocationProblem(Location location) {
-        if (location == null) return "No location fix was returned.";
+        if (location == null) return "MAPBOX_LOCATION_FIX_INVALID";
         if (!isValidLatitude(location.getLatitude()) || !isValidLongitude(location.getLongitude())) {
-            return "Location coordinates are invalid.";
+            return "MAPBOX_LOCATION_FIX_INVALID";
         }
-        if (!location.hasAccuracy()) return "Location accuracy is unavailable.";
+        if (!location.hasAccuracy()) return "MAPBOX_LOCATION_FIX_INVALID";
         if (!Float.isFinite(location.getAccuracy()) || location.getAccuracy() < 0) {
-            return "Location accuracy is invalid.";
+            return "MAPBOX_LOCATION_FIX_INVALID";
         }
         long fixNanos = location.getElapsedRealtimeNanos();
-        if (fixNanos <= 0) return "Location timestamp is unavailable.";
+        if (fixNanos <= 0) return "MAPBOX_LOCATION_FIX_INVALID";
         long ageNanos = android.os.SystemClock.elapsedRealtimeNanos() - fixNanos;
-        if (ageNanos < 0) return "Location timestamp is in the future.";
+        if (ageNanos < 0) return "MAPBOX_LOCATION_FIX_INVALID";
         if (ageNanos > MAX_LOCATION_AGE_MS * 1_000_000L) {
-            return "Location fix is older than " + (MAX_LOCATION_AGE_MS / 1000L) + " seconds.";
+            return "MAPBOX_LOCATION_FIX_INVALID";
         }
         return null;
     }
@@ -1974,7 +1974,7 @@ gestures.addOnMoveListener(moveGestureListener);
     }
 
     private void startMoveToCurrentLocation(CallbackContext callback) {
-        if (moveToCurrentLocationCallback != null) moveToCurrentLocationCallback.error("Location request superseded.");
+        if (moveToCurrentLocationCallback != null) moveToCurrentLocationCallback.error("MAPBOX_LOCATION_REQUEST_SUPERSEDED");
         unregisterMoveToCurrentLocation();
         String problem = locationServiceProblem();
         if (problem != null) { cancelMoveToCurrentLocation(); callback.error(problem); return; }
@@ -1985,7 +1985,7 @@ gestures.addOnMoveListener(moveGestureListener);
             String currentProblem = locationServiceProblem();
             cancelMoveToCurrentLocation();
             callback.error(currentProblem != null ? currentProblem
-                : "No valid location update received within 15 seconds.");
+                : "MAPBOX_LOCATION_TIMEOUT");
         };
         locationWaitHandler.postDelayed(recenterTimeout, LOCATION_WAIT_MS);
         ensureLocationUpdates(new LocationStartCallback() {
@@ -2022,7 +2022,7 @@ gestures.addOnMoveListener(moveGestureListener);
         if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
             if (moveToCurrentLocationCallback != null) {
                 moveToCurrentLocationCallback.error(
-                    "Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180]."
+                    "MAPBOX_INVALID_COORDINATES"
                 );
             }
             cancelMoveToCurrentLocation();
@@ -2067,7 +2067,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 result.put("accuracyLabel", currentLocationAccuracyLabel);
                 pendingCallback.success(result);
             } catch (JSONException e) {
-                pendingCallback.error(e.getMessage());
+                pendingCallback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -2107,7 +2107,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 sendOfflineProgress("native-entered", 0, 100);
 
                 if (mapView == null) {
-                    callback.error("Map is not initialized downloadOfflineRegion.");
+                    callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                     return;
                 }
 
@@ -2116,7 +2116,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 try {
                     area = offlineAreaPolygon(options);
                 } catch (IllegalArgumentException e) {
-                    callback.error(e.getMessage());
+                    callback.error(errorCode(e, "MAPBOX_INVALID_OFFLINE_AREA"));
                     return;
                 }
 
@@ -2129,7 +2129,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 }
 
                 if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
-                    callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                    callback.error("MAPBOX_INVALID_COORDINATES");
                     return;
                 }
 
@@ -2138,7 +2138,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 double maxZoom = options.optDouble("maxZoom", 16.0);
                 String styleUrl = options.optString("styleUrl", Style.MAPBOX_STREETS);
                 if (!styleAllowed(styleUrl)) {
-                    callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+                    callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
                     return;
                 }
                 String regionId = options.optString(
@@ -2161,7 +2161,7 @@ gestures.addOnMoveListener(moveGestureListener);
                     callback
                 );
             } catch (Throwable e) {
-                callback.error(sanitizeError("Failed to start offline download.", e));
+                callback.error(sanitizeError("MAPBOX_DOWNLOAD_START_FAILED", e));
             }
         });
     }
@@ -2173,20 +2173,20 @@ gestures.addOnMoveListener(moveGestureListener);
                 sendOfflineProgress("native-entered", 0, 100);
 
                 if (mapView == null) {
-                    callback.error("Map is not initialized downloadOfflineRegionForRect.");
+                    callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                     return;
                 }
 
                 double[] rect = offlineRect(options);
                 if (rect == null) {
-                    callback.error("Invalid offline rectangle."); return;
+                    callback.error("MAPBOX_INVALID_OFFLINE_RECT"); return;
                 }
                 double x = rect[0], y = rect[1], width = rect[2], height = rect[3];
                 double minZoom = options.optDouble("minZoom", 10.0);
                 double maxZoom = options.optDouble("maxZoom", 16.0);
                 String styleUrl = options.optString("styleUrl", Style.MAPBOX_STREETS);
             if (!styleAllowed(styleUrl)) {
-                callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+                callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
                 return;
             }
                 String regionId = options.optString("regionId", "offline-rect-" + System.currentTimeMillis());
@@ -2209,7 +2209,7 @@ gestures.addOnMoveListener(moveGestureListener);
                     callback
                 );
             } catch (Throwable e) {
-                callback.error(sanitizeError("Failed to start offline region download.", e));
+                callback.error(sanitizeError("MAPBOX_DOWNLOAD_START_FAILED", e));
             }
         });
     }
@@ -2227,13 +2227,13 @@ gestures.addOnMoveListener(moveGestureListener);
         CallbackContext callback
     ) {
         if (isOfflineDownloading) {
-            callback.error("An offline region download is already in progress.");
+            callback.error("MAPBOX_DOWNLOAD_IN_PROGRESS");
             return;
         }
         if (!Double.isFinite(radiusKm) || radiusKm < 0 || radiusKm > MAX_OFFLINE_RADIUS_KM
                 || !MapboxSecurity.validZoom(minZoom) || !MapboxSecurity.validZoom(maxZoom)
                 || minZoom > maxZoom || regionId.isEmpty() || regionId.length() > 256) {
-            callback.error("Invalid offline radius, zoom range, or region id."); return;
+            callback.error("MAPBOX_INVALID_OFFLINE_REQUEST"); return;
         }
         Polygon downloadGeometry = geometry == null ? createCirclePolygon(longitude, latitude, radiusKm) : geometry;
         double south = 90, west = 180, north = -90, east = -180;
@@ -2244,7 +2244,7 @@ gestures.addOnMoveListener(moveGestureListener);
             }
         }
         if (!MapboxSecurity.offlineBounds(south, west, north, east, maxZoom)) {
-            callback.error("Offline region exceeds the geographic or 50000-tile budget."); return;
+            callback.error("MAPBOX_REGION_TOO_LARGE"); return;
         }
         final long downloadGeneration = sessionGeneration;
         // A cancelled download's late Mapbox callbacks are ignored by token.
@@ -2262,7 +2262,7 @@ gestures.addOnMoveListener(moveGestureListener);
                     if (downloadGeneration != sessionGeneration) return;
                     if (stored == null) {
                         isOfflineDownloading = false;
-                        callback.error("Failed to read offline regions.");
+                        callback.error("MAPBOX_REGION_READ_FAILED");
                         return;
                     }
                     if (error != null) {
@@ -2270,8 +2270,7 @@ gestures.addOnMoveListener(moveGestureListener);
                     }
                     if (stored.size() >= MAX_OFFLINE_REGIONS && !stored.containsKey(regionId)) {
                         isOfflineDownloading = false;
-                        callback.error("Offline region limit reached: delete a region before downloading another (maximum "
-                            + MAX_OFFLINE_REGIONS + ").");
+                        callback.error("MAPBOX_REGION_LIMIT_REACHED");
                         return;
                     }
                     beginOfflineDownload(downloadGeneration, downloadToken, regionId, latitude, longitude, clampedRadiusKm,
@@ -2279,7 +2278,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 }));
         } catch (Throwable error) {
             isOfflineDownloading = false;
-            callback.error(sanitizeError("Failed to read offline regions.", error));
+            callback.error(sanitizeError("MAPBOX_REGION_READ_FAILED", error));
         }
     }
 
@@ -2315,7 +2314,7 @@ gestures.addOnMoveListener(moveGestureListener);
             }
         } catch (Throwable error) {
             isOfflineDownloading = false;
-            callback.error(sanitizeError("Failed to prepare isolated offline storage.", error));
+            callback.error(sanitizeError("MAPBOX_OFFLINE_STORAGE_FAILED", error));
             return;
         }
         sendOfflineProgress("style-start", 0, 100);
@@ -2334,7 +2333,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 error -> {
                     if (downloadGeneration != sessionGeneration) return null;
                     isOfflineDownloading = false;
-                    callback.error(sanitizeError("Failed to download style pack.", error));
+                    callback.error(sanitizeError("MAPBOX_STYLE_PACK_DOWNLOAD_FAILED", error));
                     return null;
                 },
                 stylePack -> {
@@ -2407,7 +2406,7 @@ gestures.addOnMoveListener(moveGestureListener);
                         error -> {
                             if (downloadGeneration != sessionGeneration) return null;
                             isOfflineDownloading = false;
-                            callback.error(sanitizeError("Failed to download tile region.", error));
+                            callback.error(sanitizeError("MAPBOX_TILE_DOWNLOAD_FAILED", error));
                             return null;
                         },
                         tileRegion -> {
@@ -2420,7 +2419,7 @@ gestures.addOnMoveListener(moveGestureListener);
                                     styleUrl, area, tileRegion.getCompletedResourceSize()
                                 ));
                             } catch (Exception e) {
-                                callback.error(sanitizeError("An internal error occurred.", e));
+                                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
                             }
                             return null;
                         }
@@ -2428,7 +2427,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 );
             } catch (Throwable e) {
                 isOfflineDownloading = false;
-                callback.error(sanitizeError("Failed to download offline tiles.", e));
+                callback.error(sanitizeError("MAPBOX_TILE_DOWNLOAD_FAILED", e));
             }
         });
     }
@@ -2442,21 +2441,21 @@ gestures.addOnMoveListener(moveGestureListener);
         boolean hasBounds = options.has("bounds") && !options.isNull("bounds");
         boolean hasPolygon = options.has("polygon") && !options.isNull("polygon");
         if (hasBounds && hasPolygon) {
-            throw new IllegalArgumentException("Pass either bounds or polygon, not both.");
+            throw new IllegalArgumentException("MAPBOX_BOUNDS_AND_POLYGON_CONFLICT");
         }
         if (hasBounds) {
             JSONObject bounds = options.optJSONObject("bounds");
-            if (bounds == null) throw new IllegalArgumentException("bounds must be an object with south, west, north and east.");
+            if (bounds == null) throw new IllegalArgumentException("MAPBOX_INVALID_BOUNDS");
             double south = bounds.optDouble("south", Double.NaN);
             double west = bounds.optDouble("west", Double.NaN);
             double north = bounds.optDouble("north", Double.NaN);
             double east = bounds.optDouble("east", Double.NaN);
             if (!isValidLatitude(south) || !isValidLatitude(north)
                     || !isValidLongitude(west) || !isValidLongitude(east)) {
-                throw new IllegalArgumentException("Invalid offline bounds: latitudes must be in [-90, 90], longitudes in [-180, 180].");
+                throw new IllegalArgumentException("MAPBOX_BOUNDS_OUT_OF_RANGE");
             }
             if (south >= north || west >= east) {
-                throw new IllegalArgumentException("Invalid offline bounds: south must be less than north and west less than east.");
+                throw new IllegalArgumentException("MAPBOX_BOUNDS_INVERTED");
             }
             List<Point> ring = new ArrayList<>();
             ring.add(Point.fromLngLat(west, south));
@@ -2470,33 +2469,33 @@ gestures.addOnMoveListener(moveGestureListener);
             JSONObject polygon = options.optJSONObject("polygon");
             JSONArray rings = polygon == null ? null : polygon.optJSONArray("coordinates");
             if (polygon == null || !"Polygon".equals(polygon.optString("type")) || rings == null || rings.length() == 0) {
-                throw new IllegalArgumentException("polygon must be a GeoJSON Polygon with coordinates.");
+                throw new IllegalArgumentException("MAPBOX_INVALID_POLYGON");
             }
             List<List<Point>> out = new ArrayList<>();
             int total = 0;
             for (int i = 0; i < rings.length(); i++) {
                 JSONArray ring = rings.optJSONArray(i);
-                if (ring == null) throw new IllegalArgumentException("Each polygon ring must be an array of [longitude, latitude] positions.");
+                if (ring == null) throw new IllegalArgumentException("MAPBOX_INVALID_POLYGON_RING");
                 List<Point> points = new ArrayList<>();
                 for (int j = 0; j < ring.length(); j++) {
                     JSONArray position = ring.optJSONArray(j);
                     double lng = position == null ? Double.NaN : position.optDouble(0, Double.NaN);
                     double lat = position == null ? Double.NaN : position.optDouble(1, Double.NaN);
                     if (!isValidLongitude(lng) || !isValidLatitude(lat)) {
-                        throw new IllegalArgumentException("Invalid polygon position: use [longitude, latitude] within valid ranges.");
+                        throw new IllegalArgumentException("MAPBOX_INVALID_POLYGON_POSITION");
                     }
                     points.add(Point.fromLngLat(lng, lat));
                 }
-                if (points.isEmpty()) throw new IllegalArgumentException("Each polygon ring needs at least 3 positions.");
+                if (points.isEmpty()) throw new IllegalArgumentException("MAPBOX_POLYGON_TOO_FEW_POSITIONS");
                 Point first = points.get(0);
                 Point last = points.get(points.size() - 1);
                 if (first.longitude() != last.longitude() || first.latitude() != last.latitude()) {
                     points.add(first);
                 }
-                if (points.size() < 4) throw new IllegalArgumentException("Each polygon ring needs at least 3 positions.");
+                if (points.size() < 4) throw new IllegalArgumentException("MAPBOX_POLYGON_TOO_FEW_POSITIONS");
                 total += points.size();
                 if (total > MAX_OFFLINE_POLYGON_POINTS) {
-                    throw new IllegalArgumentException("Polygon has too many positions (maximum " + MAX_OFFLINE_POLYGON_POINTS + ").");
+                    throw new IllegalArgumentException("MAPBOX_POLYGON_TOO_MANY_POSITIONS");
                 }
                 out.add(points);
             }
@@ -2606,17 +2605,17 @@ gestures.addOnMoveListener(moveGestureListener);
                 Polygon area;
                 if (forRect) {
                     if (mapView == null) {
-                        callback.error("Map is not initialized estimateOfflineRegionSizeForRect.");
+                        callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                         return;
                     }
                     double[] rect = offlineRect(options);
-                    if (rect == null) { callback.error("Invalid offline rectangle."); return; }
+                    if (rect == null) { callback.error("MAPBOX_INVALID_OFFLINE_RECT"); return; }
                     area = createRectPolygon(rect[0], rect[1], rect[2], rect[3]);
                 } else {
                     try {
                         area = offlineAreaPolygon(options);
                     } catch (IllegalArgumentException e) {
-                        callback.error(e.getMessage());
+                        callback.error(errorCode(e, "MAPBOX_INVALID_OFFLINE_AREA"));
                         return;
                     }
                     if (area == null) {
@@ -2624,11 +2623,11 @@ gestures.addOnMoveListener(moveGestureListener);
                         double longitude = options.optDouble("longitude", 0.0);
                         double radiusKm = options.optDouble("radiusKm", 10.0);
                         if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
-                            callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                            callback.error("MAPBOX_INVALID_COORDINATES");
                             return;
                         }
                         if (!Double.isFinite(radiusKm) || radiusKm < 0 || radiusKm > MAX_OFFLINE_RADIUS_KM) {
-                            callback.error("Invalid offline radius."); return;
+                            callback.error("MAPBOX_INVALID_OFFLINE_RADIUS"); return;
                         }
                         area = createCirclePolygon(longitude, latitude, radiusKm);
                     }
@@ -2637,11 +2636,11 @@ gestures.addOnMoveListener(moveGestureListener);
                 double minZoom = options.optDouble("minZoom", 10.0);
                 double maxZoom = options.optDouble("maxZoom", 16.0);
                 if (!MapboxSecurity.validZoom(minZoom) || !MapboxSecurity.validZoom(maxZoom) || minZoom > maxZoom) {
-                    callback.error("Offline zoom must be between 2 and 18 with minZoom <= maxZoom."); return;
+                    callback.error("MAPBOX_INVALID_OFFLINE_ZOOM"); return;
                 }
                 double bytesPerTile = options.optDouble("bytesPerTile", DEFAULT_BYTES_PER_TILE);
                 if (!Double.isFinite(bytesPerTile) || bytesPerTile <= 0 || bytesPerTile > MAX_BYTES_PER_TILE) {
-                    callback.error("bytesPerTile must be a positive number up to 10 MiB."); return;
+                    callback.error("MAPBOX_INVALID_BYTES_PER_TILE"); return;
                 }
 
                 double[] box = polygonBounds(area);
@@ -2667,7 +2666,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 result.put("withinLimits", MapboxSecurity.offlineBounds(box[1], box[0], box[3], box[2], maxZoom));
                 callback.success(result);
             } catch (Throwable e) {
-                callback.error(sanitizeError("Failed to estimate offline region size.", e));
+                callback.error(sanitizeError("MAPBOX_SIZE_ESTIMATE_FAILED", e));
             }
         });
     }
@@ -2682,7 +2681,7 @@ gestures.addOnMoveListener(moveGestureListener);
             result.put("availableGB", Math.round(available / 1073741824.0 * 100.0) / 100.0);
             callback.success(result);
         } catch (Throwable e) {
-            callback.error(sanitizeError("Failed to read available storage.", e));
+            callback.error(sanitizeError("MAPBOX_STORAGE_READ_FAILED", e));
         }
     }
 
@@ -2696,14 +2695,14 @@ gestures.addOnMoveListener(moveGestureListener);
                 CallbackContext pending = activeDownloadCallback;
                 activeDownloadCallback = null;
                 // JS turns this message into a MAPBOX_OPERATION_CANCELLED error.
-                if (pending != null && !pending.isFinished()) pending.error("Offline download cancelled.");
+                if (pending != null && !pending.isFinished()) pending.error("MAPBOX_DOWNLOAD_CANCELLED");
             }
             try {
                 JSONObject result = new JSONObject();
                 result.put("cancelled", wasDownloading);
                 callback.success(result);
             } catch (JSONException e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -2713,7 +2712,7 @@ gestures.addOnMoveListener(moveGestureListener);
             loadOfflineRegions(offlineStoreEntries(), 0, new LinkedHashMap<>(), null, (regions, error) -> {
                 try {
                     if (error != null) {
-                        callback.error(error);
+                        callback.error(sanitizeError("MAPBOX_REGION_READ_FAILED", error));
                         return;
                     }
                     JSONArray ids = new JSONArray();
@@ -2735,11 +2734,11 @@ gestures.addOnMoveListener(moveGestureListener);
                     result.put("regions", details);
                     callback.success(result);
                 } catch (Throwable e) {
-                    callback.error(sanitizeError("Failed to read offline regions.", e));
+                    callback.error(sanitizeError("MAPBOX_REGION_READ_FAILED", e));
                 }
             });
         } catch (Throwable e) {
-            callback.error(sanitizeError("Failed to read offline regions.", e));
+            callback.error(sanitizeError("MAPBOX_REGION_READ_FAILED", e));
         }
     }
 
@@ -2865,7 +2864,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void showOfflineRegion(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized showOfflineRegion.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -2879,14 +2878,14 @@ gestures.addOnMoveListener(moveGestureListener);
             double longitude = options.optDouble("longitude", 0.0);
 
             if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
-                callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
             }
 
             double zoom = finiteOption(options, "zoom", 13.0);
             String styleUrl = options.optString("styleUrl", Style.MAPBOX_STREETS);
             if (!styleAllowed(styleUrl)) {
-                callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+                callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
                 return;
             }
 
@@ -2912,7 +2911,7 @@ gestures.addOnMoveListener(moveGestureListener);
         if (initialCameraMinZoom != null) bounds.minZoom(initialCameraMinZoom);
         if (initialCameraMaxZoom != null) bounds.maxZoom(initialCameraMaxZoom);
         if (mapView.getMapboxMap().setBounds(bounds.build()).isError()) {
-            callback.error("Failed to restore camera bounds.");
+            callback.error("MAPBOX_CAMERA_BOUNDS_RESTORE_FAILED");
             return false;
         }
 
@@ -2929,10 +2928,10 @@ gestures.addOnMoveListener(moveGestureListener);
      */
     private void showDownloadedRegion(String regionId, JSONObject options, CallbackContext callback) {
         if (regionId.length() > 256) {
-            callback.error("Invalid region id."); return;
+            callback.error("MAPBOX_INVALID_REGION_ID"); return;
         }
         if (pendingStyle != null) {
-            callback.error("A style load is already in progress. Await its completion first.");
+            callback.error("MAPBOX_STYLE_LOAD_IN_PROGRESS");
             return;
         }
         final long generation = sessionGeneration;
@@ -2940,20 +2939,20 @@ gestures.addOnMoveListener(moveGestureListener);
         if (activeOfflineRegionStore != null && regionId.equals(activeOfflineRegionId)) {
             tileStore = activeOfflineRegionStore;
         } else if (isOfflineRegionMarkedComplete(regionId)) {
-            callback.error("Open this isolated region with initializeOffline.");
+            callback.error("MAPBOX_REGION_REQUIRES_INITIALIZE_OFFLINE");
             return;
         } else {
             tileStore = legacyOfflineTileStore();
         }
         tileStore.getTileRegionGeometry(regionId, geometryResult -> runForGeneration(generation, () -> {
-            if (mapView == null) { callback.error("Map is not initialized showOfflineRegion."); return; }
+            if (mapView == null) { callback.error("MAPBOX_MAP_NOT_INITIALIZED"); return; }
             final double[] box = geometryResult.isValue() ? geometryBounds(geometryResult.getValue()) : null;
             if (box == null) {
-                callback.error("Offline region '" + regionId + "' is not downloaded on this device.");
+                callback.error("MAPBOX_REGION_NOT_DOWNLOADED");
                 return;
             }
             tileStore.getTileRegionMetadata(regionId, metadataResult -> runForGeneration(generation, () -> {
-                if (mapView == null) { callback.error("Map is not initialized showOfflineRegion."); return; }
+                if (mapView == null) { callback.error("MAPBOX_MAP_NOT_INITIALIZED"); return; }
                 Value metadata = metadataResult.isValue() ? metadataResult.getValue() : null;
                 openDownloadedRegion(box, metadata, options, callback);
             }));
@@ -2964,7 +2963,7 @@ gestures.addOnMoveListener(moveGestureListener);
         String styleUrl = metadataString(metadata, "styleUrl");
         if (styleUrl == null) styleUrl = options.optString("styleUrl", Style.MAPBOX_STREETS);
         if (!styleAllowed(styleUrl)) {
-            callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+            callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
             return;
         }
 
@@ -2974,7 +2973,7 @@ gestures.addOnMoveListener(moveGestureListener);
             latitude = options.optDouble("latitude", Double.NaN);
             longitude = options.optDouble("longitude", Double.NaN);
             if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
-                callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
             }
         }
@@ -2994,7 +2993,7 @@ gestures.addOnMoveListener(moveGestureListener);
             initialCameraMaxZoom != null ? initialCameraMaxZoom : MAX_OFFLINE_ZOOM
         );
         if (minZoom > maxZoom) {
-            callback.error("Offline region zoom range conflicts with map camera limits.");
+            callback.error("MAPBOX_OFFLINE_ZOOM_CONFLICT");
             return;
         }
         double zoom;
@@ -3020,7 +3019,7 @@ gestures.addOnMoveListener(moveGestureListener);
             .maxZoom(maxZoom)
             .build();
         if (mapView.getMapboxMap().setBounds(bounds).isError()) {
-            callback.error("Failed to set world camera bounds for offline map.");
+            callback.error("MAPBOX_CAMERA_BOUNDS_SET_FAILED");
             return;
         }
         offlineRegionCameraBoundsActive = true;
@@ -3039,14 +3038,14 @@ gestures.addOnMoveListener(moveGestureListener);
                 String regionId = options.optString("regionId", "").trim();
                 String styleUrl = options.optString("styleUrl", Style.MAPBOX_STREETS);
                 if (!styleAllowed(styleUrl)) {
-                    callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+                    callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
                     return;
                 }
                 // Keep this region's style pack unless explicitly asked to delete it.
                 boolean deleteStylePack = options.optBoolean("deleteStylePack", false);
 
                 if (regionId.trim().isEmpty()) {
-                    callback.error("regionId is required.");
+                    callback.error("MAPBOX_REGION_ID_REQUIRED");
                     return;
                 }
 
@@ -3075,7 +3074,7 @@ gestures.addOnMoveListener(moveGestureListener);
 
                 callback.success();
             } catch (Throwable e) {
-                callback.error(sanitizeError("Failed to delete offline region.", e));
+                callback.error(sanitizeError("MAPBOX_REGION_DELETE_FAILED", e));
             }
         });
     }
@@ -3165,7 +3164,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void registerLocationAccuracyCallback(CallbackContext callback) {
         runForSession(() -> {
             if (!hasLocationPermission()) {
-                callback.error("Location permission is not granted.");
+                callback.error("MAPBOX_LOCATION_PERMISSION_DENIED");
                 return;
             }
 
@@ -3271,7 +3270,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void resetMapBearing(CallbackContext callback) {
         cordova.getActivity().runOnUiThread(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized resetMapBearing.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -3279,7 +3278,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 mapView.getPlugin(Plugin.MAPBOX_CAMERA_PLUGIN_ID);
 
             if (cameraAnimations == null) {
-                callback.error("Camera animations plugin is not available.");
+                callback.error("MAPBOX_CAMERA_ANIMATION_UNAVAILABLE");
                 return;
             }
 
@@ -3598,14 +3597,14 @@ gestures.addOnMoveListener(moveGestureListener);
     private void startBoundaryDrawing(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             if (!ensureBoundaryDrawingLineManager()
                     || !ensureBoundaryDrawingPointManager()
                     || !ensureBoundaryAnnotationManager()) {
-                callback.error("Unable to initialize drawing managers.");
+                callback.error("MAPBOX_DRAWING_INIT_FAILED");
                 return;
             }
 
@@ -3629,12 +3628,12 @@ gestures.addOnMoveListener(moveGestureListener);
     private void undoBoundaryPoint(CallbackContext callback) {
         runForSession(() -> {
             if (!isBoundaryDrawing) {
-                callback.error("Boundary drawing is not active.");
+                callback.error("MAPBOX_DRAWING_NOT_ACTIVE");
                 return;
             }
 
             if (boundaryDrawingPoints.isEmpty()) {
-                callback.error("No points available to undo.");
+                callback.error("MAPBOX_NOTHING_TO_UNDO");
                 return;
             }
 
@@ -3655,12 +3654,12 @@ gestures.addOnMoveListener(moveGestureListener);
     ) {
         runForSession(() -> {
             if (!isBoundaryDrawing) {
-                callback.error("Boundary drawing is not active.");
+                callback.error("MAPBOX_DRAWING_NOT_ACTIVE");
                 return;
             }
 
             if (boundaryDrawingPoints.size() < 3) {
-                callback.error("At least 3 points are required.");
+                callback.error("MAPBOX_BOUNDARY_TOO_FEW_POINTS");
                 return;
             }
 
@@ -3705,7 +3704,7 @@ gestures.addOnMoveListener(moveGestureListener);
 
                 callback.success(result);
             } catch (Exception e) {
-                callback.error("Failed to save boundary coordinates.");
+                callback.error("MAPBOX_BOUNDARY_SAVE_FAILED");
             }
         });
     }
@@ -3952,7 +3951,7 @@ gestures.addOnMoveListener(moveGestureListener);
     private void addMarker(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized addMarker.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -3970,7 +3969,7 @@ gestures.addOnMoveListener(moveGestureListener);
             );
 
             if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
-                callback.error("Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].");
+                callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
             }
 
@@ -3980,7 +3979,7 @@ gestures.addOnMoveListener(moveGestureListener);
             }
 
             if (!addMarkerInternal(id, latitude, longitude, style)) {
-                callback.error("Marker unavailable or marker/id limit exceeded.");
+                callback.error("MAPBOX_MARKER_LIMIT_EXCEEDED");
                 return;
             }
 
@@ -3989,7 +3988,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 result.put("id", id);
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -3997,12 +3996,12 @@ gestures.addOnMoveListener(moveGestureListener);
     private void loadMarkers(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized loadMarkers.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             if (!ensurePointAnnotationManager()) {
-                callback.error("Marker unavailable or marker/id limit exceeded.");
+                callback.error("MAPBOX_MARKER_LIMIT_EXCEEDED");
                 return;
             }
 
@@ -4015,7 +4014,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 JSONObject marker = markers.optJSONObject(i);
                 if (marker == null) continue;
                 String id = marker.optString("Id", String.valueOf(i));
-                if (id.isEmpty() || id.length() > 256) { callback.error("Invalid marker id."); return; }
+                if (id.isEmpty() || id.length() > 256) { callback.error("MAPBOX_INVALID_MARKER_ID"); return; }
                 styles[i] = markerStyle(
                     marker.optBoolean("IsFind", false),
                     marker.optString("PinColor", null),
@@ -4029,7 +4028,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 ids.add(id);
             }
             if (markers.length() > MAX_MARKERS || ids.size() > MAX_MARKERS) {
-                callback.error("Too many markers: maximum total is " + MAX_MARKERS + ".");
+                callback.error("MAPBOX_TOO_MANY_MARKERS");
                 return;
             }
             if (options.optBoolean("replace", true)) clearMarkersInternal();
@@ -4286,7 +4285,7 @@ private boolean addMarkerInternal(
     private void removeMarker(JSONObject options, CallbackContext callback) {
         Object value = options.opt("id");
         if (!(value instanceof String) || ((String) value).isEmpty()) {
-            callback.error("markerId must be a non-empty string.");
+            callback.error("MAPBOX_MARKER_ID_REQUIRED");
             return;
         }
         String id = (String) value;
@@ -4295,7 +4294,7 @@ private boolean addMarkerInternal(
                 removeMarkerInternal(id);
                 callback.success();
             } catch (Exception e) {
-                callback.error("Failed to remove marker.");
+                callback.error("MAPBOX_MARKER_REMOVE_FAILED");
             }
         });
     }
@@ -4347,7 +4346,7 @@ private boolean addMarkerInternal(
     private void loadBoundaries(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -4356,8 +4355,7 @@ private boolean addMarkerInternal(
             if (boundaries != null) {
                 if (boundaries.length() > MAX_BOUNDARIES) {
                     callback.error(
-                        "Too many boundaries: maximum allowed is "
-                            + MAX_BOUNDARIES + "."
+                        "MAPBOX_TOO_MANY_BOUNDARIES"
                     );
                     return;
                 }
@@ -4370,7 +4368,7 @@ private boolean addMarkerInternal(
                             : boundary.optJSONArray("geometry");
                     vertices += ring == null ? 0 : ring.length();
                     if (vertices > MapboxSecurity.MAX_POINTS) {
-                        callback.error("Too many boundary vertices.");
+                        callback.error("MAPBOX_TOO_MANY_BOUNDARY_VERTICES");
                         return;
                     }
                 }
@@ -4410,7 +4408,7 @@ private boolean addMarkerInternal(
                 );
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -4431,26 +4429,26 @@ private boolean addMarkerInternal(
         final boolean visible = options.optBoolean("visible", true);
 
         if (layerId.isEmpty()) {
-            callback.error("layerId is required");
+            callback.error("MAPBOX_LAYER_ID_REQUIRED");
             return;
         }
 
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized setLayerVisibility.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             Style style = mapView.getMapboxMap().getStyle();
 
             if (style == null) {
-                callback.error("Style is not loaded yet.");
+                callback.error("MAPBOX_STYLE_NOT_LOADED");
                 return;
             }
 
             try {
                 if (!style.styleLayerExists(layerId)) {
-                    callback.error("Layer not found in current style: " + layerId);
+                    callback.error("MAPBOX_LAYER_NOT_FOUND");
                     return;
                 }
 
@@ -4463,7 +4461,7 @@ private boolean addMarkerInternal(
                 callback.success();
             } catch (Throwable e) {
                 callback.error(
-                    "Failed to change layer visibility."
+                    "MAPBOX_LAYER_VISIBILITY_FAILED"
                 );
             }
         });
@@ -4508,12 +4506,12 @@ private boolean addMarkerInternal(
     /** The current style, or null after telling the callback why there is none. */
     private Style loadedStyle(CallbackContext callback) {
         if (mapView == null) {
-            callback.error("Map is not initialized.");
+            callback.error("MAPBOX_MAP_NOT_INITIALIZED");
             return null;
         }
         Style style = mapView.getMapboxMap().getStyle();
         if (style == null) {
-            callback.error("Style is not loaded.");
+            callback.error("MAPBOX_STYLE_NOT_LOADED");
         }
         return style;
     }
@@ -4528,7 +4526,7 @@ private boolean addMarkerInternal(
                 boolean visible = options.optBoolean("visible", true);
 
                 if (groupId.isEmpty()) {
-                    callback.error("groupId is required");
+                    callback.error("MAPBOX_GROUP_ID_REQUIRED");
                     return;
                 }
 
@@ -4537,14 +4535,14 @@ private boolean addMarkerInternal(
 
                 String styleJsonString = style.getStyleJSON();
                 if (styleJsonString == null || styleJsonString.isEmpty()) {
-                    callback.error("Unable to retrieve style JSON.");
+                    callback.error("MAPBOX_STYLE_LAYERS_UNAVAILABLE");
                     return;
                 }
 
                 JSONObject styleJson = new JSONObject(styleJsonString);
                 JSONArray layers = styleJson.optJSONArray("layers");
                 if (layers == null) {
-                    callback.error("No layers found in style JSON.");
+                    callback.error("MAPBOX_STYLE_LAYERS_UNAVAILABLE");
                     return;
                 }
 
@@ -4575,7 +4573,7 @@ private boolean addMarkerInternal(
                     try {
                         if (!style.styleLayerExists(layerId)) {
                             throw new Exception(
-                                "Layer does not exist in runtime style"
+                                "MAPBOX_LAYER_NOT_FOUND"
                             );
                         }
 
@@ -4599,7 +4597,8 @@ private boolean addMarkerInternal(
                     errorResult.put("matchedLayers", matchedLayerCount);
                     errorResult.put("updatedCount", 0);
                     errorResult.put("failedLayers", failedLayers);
-                    callback.error(errorResult.toString());
+                    Log.w("MapboxPlugin", "setLayerGroupVisibility: no layer updated: " + errorResult);
+                    callback.error("MAPBOX_GROUP_PARTIAL_FAILURE");
                     return;
                 }
 
@@ -4618,8 +4617,7 @@ private boolean addMarkerInternal(
                     e
                 );
                 callback.error(
-                    "Failed to update group visibility: " +
-                    e.getMessage()
+                    "MAPBOX_GROUP_VISIBILITY_FAILED"
                 );
             }
         });
@@ -4634,7 +4632,7 @@ private boolean addMarkerInternal(
                 String groupId = options.optString("groupId", "").trim();
 
                 if (groupId.isEmpty()) {
-                    callback.error("groupId is required");
+                    callback.error("MAPBOX_GROUP_ID_REQUIRED");
                     return;
                 }
 
@@ -4657,7 +4655,7 @@ private boolean addMarkerInternal(
                 response.put("layers", resultLayers);
                 callback.success(response);
             } catch (Exception e) {
-                callback.error("Failed to retrieve group layers.");
+                callback.error("MAPBOX_GROUP_LAYERS_READ_FAILED");
             }
         });
     }
@@ -4929,12 +4927,12 @@ private boolean addMarkerInternal(
     private void startPathTracking(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized startPathTracking.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             if (isPathTrackingActive) {
-                callback.error("Path tracking is already active. Call stopPathTracking first.");
+                callback.error("MAPBOX_TRACKING_ALREADY_ACTIVE");
                 return;
             }
 
@@ -4967,7 +4965,7 @@ private boolean addMarkerInternal(
                     result.put("status", "started");
                     callback.success(result);
                 } catch (Exception e) {
-                    callback.error(sanitizeError("An internal error occurred.", e));
+                    callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
                 }
             }
         });
@@ -4976,7 +4974,7 @@ private boolean addMarkerInternal(
     private void stopPathTracking(CallbackContext callback) {
         runForSession(() -> {
             if (!isPathTrackingActive) {
-                callback.error("Path tracking is not active.");
+                callback.error("MAPBOX_TRACKING_NOT_ACTIVE");
                 return;
             }
 
@@ -5039,7 +5037,7 @@ private boolean addMarkerInternal(
 
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -5047,12 +5045,12 @@ private boolean addMarkerInternal(
     private void pausePathTracking(CallbackContext callback) {
         runForSession(() -> {
             if (!isPathTrackingActive) {
-                callback.error("Path tracking is not active.");
+                callback.error("MAPBOX_TRACKING_NOT_ACTIVE");
                 return;
             }
 
             if (isPathTrackingPaused) {
-                callback.error("Path tracking is already paused.");
+                callback.error("MAPBOX_TRACKING_ALREADY_PAUSED");
                 return;
             }
 
@@ -5080,7 +5078,7 @@ private boolean addMarkerInternal(
                 result.put("segmentCount", pathSegments.size());
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -5088,12 +5086,12 @@ private boolean addMarkerInternal(
     private void continuePathTracking(CallbackContext callback) {
         runForSession(() -> {
             if (!isPathTrackingActive) {
-                callback.error("Path tracking is not active.");
+                callback.error("MAPBOX_TRACKING_NOT_ACTIVE");
                 return;
             }
 
             if (!isPathTrackingPaused) {
-                callback.error("Path tracking is not paused. Call pausePathTracking first.");
+                callback.error("MAPBOX_TRACKING_NOT_PAUSED");
                 return;
             }
 
@@ -5111,7 +5109,7 @@ private boolean addMarkerInternal(
                 result.put("segmentCount", pathSegments.size() + 1);
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -5119,18 +5117,18 @@ private boolean addMarkerInternal(
     private void loadPath(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized loadPath.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             if (isPathTrackingActive) {
-                callback.error("Cannot load a path while path tracking is active. Stop tracking first.");
+                callback.error("MAPBOX_TRACKING_IN_PROGRESS");
                 return;
             }
 
             JSONArray pointsArray = options.optJSONArray("points");
             if (pointsArray == null || pointsArray.length() < 2 || pointsArray.length() > MapboxSecurity.MAX_POINTS) {
-                callback.error("A path requires between 2 and 20000 points.");
+                callback.error("MAPBOX_INVALID_PATH_POINT_COUNT");
                 return;
             }
 
@@ -5162,7 +5160,7 @@ private boolean addMarkerInternal(
             }
 
             if (validPoints.size() < 2) {
-                callback.error("A path requires at least 2 valid points.");
+                callback.error("MAPBOX_PATH_TOO_FEW_VALID_POINTS");
                 return;
             }
 
@@ -5197,7 +5195,7 @@ private boolean addMarkerInternal(
             }
 
             if (!ensureLineAnnotationManager()) {
-                callback.error("Polyline annotation manager is not available.");
+                callback.error("MAPBOX_PATH_LAYER_UNAVAILABLE");
                 return;
             }
 
@@ -5216,7 +5214,7 @@ private boolean addMarkerInternal(
                 result.put("segmentCount", pathSegments.size());
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -5244,7 +5242,7 @@ private boolean addMarkerInternal(
     private void setPathVisibility(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized setPathVisibility.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -5291,7 +5289,7 @@ private boolean addMarkerInternal(
     private void getCamera(CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized getCamera.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
@@ -5304,7 +5302,7 @@ private boolean addMarkerInternal(
                 result.put("pitch", mapView.getMapboxMap().getCameraState().getPitch());
                 callback.success(result);
             } catch (Exception e) {
-                callback.error(sanitizeError("An internal error occurred.", e));
+                callback.error(sanitizeError("MAPBOX_INTERNAL_ERROR", e));
             }
         });
     }
@@ -5455,14 +5453,14 @@ private boolean addMarkerInternal(
     private void inspectStyleStructure(CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             Style style = mapView.getMapboxMap().getStyle();
 
             if (style == null) {
-                callback.error("Style is not loaded.");
+                callback.error("MAPBOX_STYLE_NOT_LOADED");
                 return;
             }
 
@@ -5496,7 +5494,7 @@ private boolean addMarkerInternal(
                 callback.success(result);
             } catch (Exception e) {
                 callback.error(
-                    "Style inspection failed: " + e.getMessage()
+                    "MAPBOX_STYLE_INSPECTION_FAILED"
                 );
             }
         });
@@ -5510,7 +5508,7 @@ private boolean addMarkerInternal(
             String groupId = options.optString("groupId", "").trim();
             boolean visible = options.optBoolean("visible", true);
             if (groupId.isEmpty()) {
-                callback.error("groupId is required");
+                callback.error("MAPBOX_GROUP_ID_REQUIRED");
                 return;
             }
 
@@ -5531,20 +5529,20 @@ private boolean addMarkerInternal(
         boolean visible = request.visible;
         try {
             if (mapView == null) {
-                callback.error("Map is not initialized.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             Style currentStyle = mapView.getMapboxMap().getStyle();
             if (currentStyle == null) {
-                callback.error("Style is not loaded.");
+                callback.error("MAPBOX_STYLE_NOT_LOADED");
                 return;
             }
 
             JSONObject styleJson = new JSONObject(currentStyle.getStyleJSON());
             JSONArray layers = styleJson.optJSONArray("layers");
             if (layers == null) {
-                callback.error("No root-level layers found in style JSON");
+                callback.error("MAPBOX_STYLE_LAYERS_UNAVAILABLE");
                 return;
             }
 
@@ -5609,7 +5607,7 @@ private boolean addMarkerInternal(
             loadReadyStyle(styleJson.toString(), null, result, callback);
         } catch (Exception e) {
             callback.error(
-                "Failed to update group visibility: " + e.getMessage()
+                "MAPBOX_GROUP_VISIBILITY_FAILED"
             );
         }
     }
@@ -5658,7 +5656,7 @@ private boolean addMarkerInternal(
         runForSession(() -> {
             JSONArray overlays = options.optJSONArray("overlays");
             if (overlays == null || overlays.length() == 0) {
-                callback.error("overlays must be a non-empty array.");
+                callback.error("MAPBOX_OVERLAYS_REQUIRED");
                 return;
             }
             java.util.HashSet<String> groups = new java.util.HashSet<>();
@@ -5668,11 +5666,11 @@ private boolean addMarkerInternal(
                 Object visible = item == null ? null : item.opt("visible");
                 if (!(group instanceof String) || ((String) group).trim().isEmpty()
                         || !(visible instanceof Boolean)) {
-                    callback.error("Each overlay requires a non-empty groupId and boolean visible.");
+                    callback.error("MAPBOX_INVALID_OVERLAY");
                     return;
                 }
                 if (!groups.add(((String) group).trim())) {
-                    callback.error("Duplicate overlay groupId.");
+                    callback.error("MAPBOX_DUPLICATE_OVERLAY_GROUP");
                     return;
                 }
             }
@@ -5683,12 +5681,12 @@ private boolean addMarkerInternal(
 
     private void applyMultipleOverlayToggles(JSONArray overlays, CallbackContext callback) {
         try {
-            if (mapView == null) { callback.error("Map is not initialized."); return; }
+            if (mapView == null) { callback.error("MAPBOX_MAP_NOT_INITIALIZED"); return; }
             Style style = mapView.getMapboxMap().getStyle();
-            if (style == null) { callback.error("Style is not loaded."); return; }
+            if (style == null) { callback.error("MAPBOX_STYLE_NOT_LOADED"); return; }
             JSONObject json = new JSONObject(style.getStyleJSON());
             JSONArray layers = json.optJSONArray("layers");
-            if (layers == null) { callback.error("No root-level layers found in style JSON"); return; }
+            if (layers == null) { callback.error("MAPBOX_STYLE_LAYERS_UNAVAILABLE"); return; }
             JSONArray groups = new JSONArray();
             int total = 0;
             for (int i = 0; i < overlays.length(); i++) {
@@ -5723,24 +5721,24 @@ private boolean addMarkerInternal(
             if (total == 0) { callback.success(result); return; }
             loadReadyStyle(json.toString(), null, result, callback);
         } catch (Exception error) {
-            callback.error("Failed to update group visibility: " + error.getMessage());
+            callback.error("MAPBOX_GROUP_VISIBILITY_FAILED");
         }
     }
 
     private void setMapStyle(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             if (mapView == null) {
-                callback.error("Map is not initialized setMapStyle.");
+                callback.error("MAPBOX_MAP_NOT_INITIALIZED");
                 return;
             }
 
             String styleUrl = options.optString("styleUrl", "");
             if (!styleAllowed(styleUrl)) {
-                callback.error("Style URL is not allowed. Use a Mapbox style or an approved HTTPS host.");
+                callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED");
                 return;
             }
             if (styleUrl.isEmpty()) {
-                callback.error("styleUrl is required");
+                callback.error("MAPBOX_STYLE_URL_REQUIRED");
                 return;
             }
 
@@ -5800,7 +5798,7 @@ private boolean addMarkerInternal(
                     result.put("status", request.status);
                     request.callback.success(result);
                 } catch (JSONException e) {
-                    request.callback.error("Failed to create style completion result.");
+                    request.callback.error("MAPBOX_STYLE_RESULT_FAILED");
                 }
             }
         }
@@ -5818,24 +5816,24 @@ private boolean addMarkerInternal(
         CallbackContext callback
     ) {
         if (pendingStyle != null) {
-            callback.error("A style load is already in progress. Await its completion first.");
+            callback.error("MAPBOX_STYLE_LOAD_IN_PROGRESS");
             return;
         }
         final StyleRequest request =
             new StyleRequest(mapView, callback, status, successPayload);
         pendingStyle = request;
-        request.timeout = () -> finishStyle(request, "Style loading timed out after 30 seconds.");
+        request.timeout = () -> finishStyle(request, "MAPBOX_STYLE_LOAD_TIMEOUT");
         styleHandler.postDelayed(request.timeout, 30000L);
         try {
             request.errors = request.view.getMapboxMap().subscribeMapLoadingError(event -> {
                 if (event.getType() == com.mapbox.maps.MapLoadingErrorType.STYLE) {
-                    styleHandler.post(() -> finishStyle(request, "Map style failed to load."));
+                    styleHandler.post(() -> finishStyle(request, "MAPBOX_STYLE_LOAD_FAILED"));
                 }
             });
             request.view.getMapboxMap().loadStyle(uri,
                 style -> finishStyle(request, null));
         } catch (RuntimeException error) {
-            finishStyle(request, "Map style failed to load.");
+            finishStyle(request, "MAPBOX_STYLE_LOAD_FAILED");
         }
     }
 
@@ -5874,7 +5872,7 @@ private boolean addMarkerInternal(
                     || pending == boundaryAreaCallback
                     || pending == locationAccuracyCallback || pending == compassCallback;
                 if (stream) releaseCallback(pending);
-                else pending.error("Map closed; operation cancelled.");
+                else pending.error("MAPBOX_OPERATION_CANCELLED");
             }
         }
         sessionCallbacks.clear();
@@ -5886,7 +5884,7 @@ private boolean addMarkerInternal(
         }
         cleanupStep(this::cancelCurrentDownload);
         cleanupStep(markerIcons::cancelAll);
-        cleanupStep(() -> stopSharedLocationUpdates("Map closed; operation cancelled."));
+        cleanupStep(() -> stopSharedLocationUpdates("MAPBOX_OPERATION_CANCELLED"));
         recenterAnimationGeneration++;
         isCameraFollowingUser = true;
         if (mapView != null) {
@@ -6020,7 +6018,7 @@ private boolean addMarkerInternal(
 
     private void installTouchRouter(View webViewView) {
         if (!(webViewView.getParent() instanceof ViewGroup)) {
-            throw new IllegalStateException("WebView must have a parent for Mapbox touch routing.");
+            throw new IllegalStateException("MAPBOX_WEBVIEW_NOT_ATTACHED");
         }
         ViewGroup parent = (ViewGroup) webViewView.getParent();
         int index = parent.indexOfChild(webViewView);
@@ -6180,6 +6178,13 @@ private boolean addMarkerInternal(
 
     private int clamp(int value, int min, int max) {
         return Math.max(min, Math.min(value, Math.max(min, max)));
+    }
+
+    // The app receives only error codes. An exception whose message is already a code (as the
+    // validation helpers throw) keeps it; any other exception becomes the fallback code.
+    private static String errorCode(Throwable t, String fallback) {
+        String message = t == null ? null : t.getMessage();
+        return message != null && message.matches("MAPBOX_[A-Z0-9_]+") ? message : fallback;
     }
 
     private String sanitizeError(String contextMessage, Throwable t) {

@@ -40,7 +40,7 @@ public class ZoomTest {
                     optionalCameraZoom(options, key);
                     throw new AssertionError("accepted " + value);
                 } catch (IllegalArgumentException error) {
-                    if (!error.getMessage().equals(key + " must be a finite number between 0 and 25.5."))
+                    if (!error.getMessage().equals("MAPBOX_INVALID_ZOOM"))
                         throw new AssertionError(error);
                 }
             }
@@ -71,7 +71,7 @@ for key in ["minZoom", "maxZoom"] {
             _ = try optionalCameraZoom([key: value], key)
             fatalError("accepted \\(value)")
         } catch {
-            assert(error.localizedDescription == "\\(key) must be a finite number between 0 and 25.5.")
+            assert(error.localizedDescription == "MAPBOX_INVALID_ZOOM")
         }
     }
     // Exercise actual JSON bridging, particularly boolean versus numeric 0/1.

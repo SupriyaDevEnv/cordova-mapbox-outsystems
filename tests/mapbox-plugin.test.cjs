@@ -38,9 +38,9 @@ test('initialize does not change the caller options and never sends a token', as
 
 test('initialize rejects invalid zoom bounds before calling native code', async () => {
   const { api, calls } = loadPlugin();
-  await assert.rejects(api.initialize({ minZoom: 'NaN' }), /minZoom/);
-  await assert.rejects(api.initialize({ minZoom: 10, maxZoom: 5 }), /less than or equal/);
-  await assert.rejects(api.initialize({ maxZoom: 30 }), /maxZoom/);
+  await assert.rejects(api.initialize({ minZoom: 'NaN' }), (e) => e === 'MAPBOX_INVALID_ZOOM');
+  await assert.rejects(api.initialize({ minZoom: 10, maxZoom: 5 }), (e) => e === 'MAPBOX_INVALID_ZOOM_RANGE');
+  await assert.rejects(api.initialize({ maxZoom: 30 }), (e) => e === 'MAPBOX_INVALID_ZOOM');
   assert.strictEqual(calls.filter((c) => c.action === 'initialize').length, 0);
 });
 
@@ -65,28 +65,29 @@ test('ToggleMultipleOverlays sends a single batch and returns native results', a
 });
 
 test('ToggleMultipleOverlays propagates native failures and cancellation', async () => {
-  const { api } = loadPlugin((action, args, ok, fail) => fail('Map closed; operation cancelled.'));
+  const { api } = loadPlugin((action, args, ok, fail) => fail('MAPBOX_OPERATION_CANCELLED'));
   await assert.rejects(api.ToggleMultipleOverlays({ overlays: [{ groupId: 'roads', visible: false }] }),
-    error => error.code === 'MAPBOX_OPERATION_CANCELLED');
+    error => error === 'MAPBOX_OPERATION_CANCELLED');
 });
 
-test('isCancellationError recognises codes and legacy messages only', () => {
+test('isCancellationError recognises the cancellation codes only', () => {
   const { api } = loadPlugin();
-  assert.ok(api.isCancellationError({ code: 'MAPBOX_OPERATION_CANCELLED' }));
-  assert.ok(api.isCancellationError('Map closed; operation cancelled.'));
-  assert.ok(api.isCancellationError(new Error('Offline download cancelled.')));
-  assert.ok(!api.isCancellationError(new Error('Location permission is not granted.')));
+  assert.ok(api.isCancellationError('MAPBOX_OPERATION_CANCELLED'));
+  assert.ok(api.isCancellationError('MAPBOX_LOCATION_REQUEST_CANCELLED'));
+  assert.ok(api.isCancellationError('MAPBOX_LOCATION_REQUEST_SUPERSEDED'));
+  assert.ok(api.isCancellationError('MAPBOX_DOWNLOAD_CANCELLED'));
+  assert.ok(!api.isCancellationError('MAPBOX_LOCATION_PERMISSION_DENIED'));
   assert.ok(!api.isCancellationError(null));
 });
 
-test('native cancellation strings become MapboxCancellationError', async () => {
-  const { api } = loadPlugin((action, args, ok, fail) => fail('Location request superseded.'));
-  await assert.rejects(api.moveToCurrentLocation({}), (error) => {
-    assert.strictEqual(error.code, 'MAPBOX_OPERATION_CANCELLED');
-    assert.strictEqual(error.name, 'MapboxCancellationError');
-    assert.strictEqual(error.action, 'moveToCurrentLocation');
-    return true;
-  });
+test('native error codes reach the caller unchanged; anything else becomes a code', async () => {
+  let reply = 'MAPBOX_LOCATION_REQUEST_SUPERSEDED';
+  const { api } = loadPlugin((action, args, ok, fail) => fail(reply));
+  await assert.rejects(api.moveToCurrentLocation({}), (error) => error === 'MAPBOX_LOCATION_REQUEST_SUPERSEDED');
+  reply = 'Invalid action';
+  await assert.rejects(api.getCamera(), (error) => error === 'MAPBOX_INVALID_ACTION');
+  reply = 'Some text from an exception';
+  await assert.rejects(api.getCamera(), (error) => error === 'MAPBOX_INTERNAL_ERROR');
 });
 
 test('close cancels pending operations', async () => {
@@ -109,8 +110,8 @@ test('offline detail levels match the documented zooms', () => {
 
 test('initializeOffline requires a regionId and calls the native action', async () => {
   const { api, calls } = loadPlugin((action, args, ok) => ok({ status: 'ok' }));
-  await assert.rejects(api.initializeOffline({}), /regionId is required/);
-  await assert.rejects(api.initializeOffline({ regionId: '   ' }), /regionId is required/);
+  await assert.rejects(api.initializeOffline({}), (e) => e === 'MAPBOX_REGION_ID_REQUIRED');
+  await assert.rejects(api.initializeOffline({ regionId: '   ' }), (e) => e === 'MAPBOX_REGION_ID_REQUIRED');
   assert.strictEqual(calls.length, 0);
 
   const options = { regionId: 'trail-42', inline: true, token: 'pk.x.y' };
@@ -127,6 +128,6 @@ test('initializeOffline requires a regionId and calls the native action', async 
 
 test('initializeOffline rejects invalid zoom bounds like initialize', async () => {
   const { api, calls } = loadPlugin();
-  await assert.rejects(api.initializeOffline({ regionId: 'a', minZoom: 12, maxZoom: 3 }), /less than or equal/);
+  await assert.rejects(api.initializeOffline({ regionId: 'a', minZoom: 12, maxZoom: 3 }), (e) => e === 'MAPBOX_INVALID_ZOOM_RANGE');
   assert.strictEqual(calls.length, 0);
 });

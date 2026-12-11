@@ -205,8 +205,8 @@ test('invalid binary rejects the whole call before any native change', async () 
   await assert.rejects(api.loadMarkers([
     { Id: 'ok', Latitude: 1, Longitude: 1, ImageBinary: b64(bytes(PNG, 100, 1)) },
     { Id: 'bad', Latitude: 1, Longitude: 1, ImageBinary: '***' }
-  ]), /Invalid ImageBinary for marker "bad"/);
-  await assert.rejects(api.addMarker({ id: 'o', ImageBinary: 1, imageBinary: { nope: 1 } }), /Invalid imageBinary/);
+  ]), (e) => e === 'MAPBOX_INVALID_MARKER_IMAGE');
+  await assert.rejects(api.addMarker({ id: 'o', ImageBinary: 1, imageBinary: { nope: 1 } }), (e) => e === 'MAPBOX_INVALID_MARKER_IMAGE');
   assert.strictEqual(calls.length, 0);
 });
 
@@ -282,7 +282,7 @@ test('close during image conversion cancels instead of drawing on the closed map
   const { api, calls } = load();
   const pending = api.addMarker({ id: 'w', latitude: 1, longitude: 1, imageBinary: b64(bytes(PNG, 100, 1)) });
   api.close();
-  await assert.rejects(pending, (e) => e.code === 'MAPBOX_OPERATION_CANCELLED');
+  await assert.rejects(pending, (e) => e === 'MAPBOX_OPERATION_CANCELLED');
   assert.deepStrictEqual(calls.map((c) => c.action), ['close']);
 });
 

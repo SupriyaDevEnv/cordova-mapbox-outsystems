@@ -96,12 +96,194 @@ Set the consuming iOS application's minimum deployment target explicitly to **14
 - **Detail levels:** pass `detail: 'low' | 'medium' | 'high'` to `downloadOfflineRegion`, `downloadOfflineRegionForRect` or either estimate call instead of `maxZoom`. They download up to zoom 13, 15 and 16 (`MapboxPlugin.offlineDetailMaxZoom`). Passing both `detail` and `maxZoom` is rejected. `minZoom` still defaults to 10.
 - **Size estimates:** `estimateOfflineRegionSize(options)` takes the same area options as `downloadOfflineRegion` (centre and `radiusKm`, `bounds` or `polygon`), and `estimateOfflineRegionSizeForRect(options)` the same rectangle as `downloadOfflineRegionForRect`. Both resolve with `{ tileCount, bytesPerTile, estimatedBytes, estimatedMB, minZoom, maxZoom, bounds, withinLimits }`. `withinLimits` is false when the matching download would be rejected (too large or too many tiles). The estimate counts tiles over the area's bounding box, so circles and polygons come out a little high. It assumes 50 KiB per tile; real sizes depend on the style and area, so pass `bytesPerTile` from your own downloads (`sizeBytes` divided by that area's `tileCount`) for better numbers. Call it once per detail level to show Low, Medium and High.
 - **Free storage:** `getAvailableStorage()` resolves with `{ availableBytes, totalBytes, availableGB }`. iOS reports the space available for important downloads, which includes space the system can free.
-- **Cancel:** `cancelOfflineDownload()` stops the current download without closing the map and resolves with `{ cancelled }` (false when nothing was downloading). The download's own promise rejects with a cancellation error (`error.code === 'MAPBOX_OPERATION_CANCELLED'`). Tiles already fetched stay in Mapbox's storage under that `regionId`; download it again to finish it, or delete it.
+- **Cancel:** `cancelOfflineDownload()` stops the current download without closing the map and resolves with `{ cancelled }` (false when nothing was downloading). The download's own promise rejects with `'MAPBOX_DOWNLOAD_CANCELLED'`, which `isCancellationError` recognizes. Tiles already fetched stay in Mapbox's storage under that `regionId`; download it again to finish it, or delete it.
 - **Stored regions:** `getOfflineRegionIds()` resolves with `{ regionIds: [...], regions: [{ regionId, sizeBytes, complete, isolated }] }`. `complete: false` marks a partial download. `isolated: false` identifies regions downloaded by older versions into the shared store; download those again before opening them with `initializeOffline`.
 - **Showing a stored region:** use `initializeOffline({ regionId })` to open a newly isolated region. `showOfflineRegion({ regionId })` can inspect a legacy shared-store region, or the region already active in an offline map; it cannot switch an existing MapView to another region's store.
 - **Progress:** `onOfflineDownloadProgress` events also include `completedBytes` and `completedMB` during the `style` and `tiles` phases, alongside `completed`, `required` and `percent`.
 - **Opening a downloaded map:** `initializeOffline({ regionId: 'trail-42' })` opens that region from the device. It reads the saved geometry and style, centres on the region and fits it to the view. It rejects if the region is missing or was downloaded into the legacy shared store. `latitude`, `longitude` and `zoom` are optional initial-camera overrides. Add boundaries, paths and layer settings after initialization, as with `initialize`.
 - Style URLs and underlying SDK error details are no longer included in plugin diagnostic logs.
+
+## Error codes
+
+Every failure reaches the app as one error code string, never as message text. The Promise rejects with the code (for example `'MAPBOX_TOKEN_MISSING'`), and callback-style methods pass the same string to their error callback. Show your own text to users based on the code. Developers still find the underlying cause in logcat (Android) or the Xcode console (iOS).
+
+`MapboxPlugin.isCancellationError(error)` is `true` for `MAPBOX_OPERATION_CANCELLED`, `MAPBOX_LOCATION_REQUEST_CANCELLED`, `MAPBOX_LOCATION_REQUEST_SUPERSEDED` and `MAPBOX_DOWNLOAD_CANCELLED`.
+
+### General
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_MAP_NOT_INITIALIZED` | Map is not initialized. |
+| `MAPBOX_OPERATION_CANCELLED` | The map was closed or reinitialized before the operation finished. |
+| `MAPBOX_INPUT_TOO_LARGE` | Map input exceeds the 4 MiB limit. |
+| `MAPBOX_OPTIONS_REQUIRED` | Options are required. |
+| `MAPBOX_INTERNAL_ERROR` | An unexpected failure inside the plugin; the cause is in the device log. |
+| `MAPBOX_TOO_MANY_TOUCH_REGIONS` | Too many touch regions were sent. |
+| `MAPBOX_WEBVIEW_NOT_ATTACHED` | WebView must have a parent for Mapbox touch routing. |
+| `MAPBOX_INVALID_ACTION` | The app called an action this plugin does not have. |
+
+### Initialize & config
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_TOKEN_MISSING` | A public pk.* Mapbox token is required. Configure MAPBOX_ACCESS_TOKEN in OutSystems Extensibility Configuration. |
+| `MAPBOX_STYLE_URL_NOT_ALLOWED` | Style URL is not allowed. Use a Mapbox style or an approved HTTPS host. |
+| `MAPBOX_STYLE_URL_INVALID` | Invalid styleUrl. |
+| `MAPBOX_STYLE_URL_REQUIRED` | styleUrl is required |
+| `MAPBOX_MAP_INIT_FAILED` | Failed to initialize Mapbox map. |
+| `MAPBOX_OFFLINE_MAP_INIT_FAILED` | Failed to initialize the offline map. |
+
+### Camera & viewport
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_INVALID_COORDINATES` | Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180]. |
+| `MAPBOX_INVALID_ZOOM` | `minZoom` or `maxZoom` is not a finite number between 0 and 25.5. |
+| `MAPBOX_INVALID_ZOOM_RANGE` | minZoom must be less than or equal to maxZoom. |
+| `MAPBOX_ZOOM_BOUNDS_CONFLICT` | Camera zoom bounds conflict with the map's default bounds. |
+| `MAPBOX_CAMERA_ANIMATION_UNAVAILABLE` | Camera animations plugin is not available. |
+| `MAPBOX_CAMERA_BOUNDS_RESTORE_FAILED` | Failed to restore camera bounds. |
+| `MAPBOX_CAMERA_BOUNDS_SET_FAILED` | Failed to set world camera bounds for offline map. |
+| `MAPBOX_OFFLINE_ZOOM_CONFLICT` | Offline region zoom range conflicts with map camera limits. |
+
+### Location
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_LOCATION_PERMISSION_DENIED` | Location permission is not granted. |
+| `MAPBOX_LOCATION_REQUEST_CANCELLED` | The location request was cancelled. Treat as a cancellation. |
+| `MAPBOX_LOCATION_REQUEST_SUPERSEDED` | A newer location request replaced this one. Treat as a cancellation. |
+| `MAPBOX_LOCATION_TIMEOUT` | No valid location update received within 15 seconds. |
+| `MAPBOX_LOCATION_FAILED` | Failed to get current location. |
+| `MAPBOX_LOCATION_COMPONENT_UNAVAILABLE` | Location component is not available. |
+| `MAPBOX_LOCATION_SERVICE_UNAVAILABLE` | Device location manager is not available. |
+| `MAPBOX_LOCATION_DISABLED` | Location provider is not enabled. |
+| `MAPBOX_LOCATION_START_TIMEOUT` | Location subscription did not start within 15 seconds. |
+| `MAPBOX_LOCATION_SUBSCRIPTION_FAILED` | Starting location updates failed (Android); details are in the device log. |
+| `MAPBOX_LOCATION_FIX_INVALID` | The last location fix was missing, invalid or too old (Android). |
+| `MAPBOX_SENSOR_MANAGER_UNAVAILABLE` | Device sensor manager is not available. |
+| `MAPBOX_HEADING_SENSOR_UNAVAILABLE` | Device rotation sensor is not available. |
+| `MAPBOX_INVALID_TRACKING_PROFILE` | Invalid trackingProfile: use "walking", "cycling" or "driving". |
+| `MAPBOX_TOO_MANY_LOCATION_REQUESTS` | Too many pending location requests or input too large. |
+
+### Markers
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_MARKER_IMAGE_NOT_ALLOWED` | Marker imageUrl must be an HTTPS URL on an allowed host or a base64 image data URI up to 256 KiB. |
+| `MAPBOX_MARKER_LIMIT_EXCEEDED` | Marker unavailable or marker/id limit exceeded. |
+| `MAPBOX_TOO_MANY_MARKERS` | Too many markers: maximum total is MAX_MARKERS. |
+| `MAPBOX_INVALID_MARKER_ID` | Invalid marker id. |
+| `MAPBOX_INVALID_MARKER_ID_TYPE` | Invalid id: must be a string, number, or boolean. |
+| `MAPBOX_EMPTY_MARKER_ID` | Invalid id: must not be empty. |
+| `MAPBOX_MARKER_ID_REQUIRED` | markerId must be a non-empty string. |
+| `MAPBOX_MARKER_REMOVE_FAILED` | Failed to remove marker. |
+| `MAPBOX_INVALID_MARKER_IMAGE` | A marker `imageBinary`/`ImageBinary` value is not usable image data (not base64, empty, over 10 MiB, wrong type). |
+| `MAPBOX_BASE64_UNAVAILABLE` | Base64 encoding is not available. |
+
+### Boundaries
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_TOO_MANY_BOUNDARIES` | Too many boundaries: maximum allowed is MAX_BOUNDARIES. |
+| `MAPBOX_TOO_MANY_BOUNDARY_VERTICES` | Too many boundary vertices. |
+| `MAPBOX_BOUNDARY_INPUT_TOO_LARGE` | Boundary input is too large. |
+| `MAPBOX_INVALID_BOUNDARY_JSON` | The boundaries string is not valid JSON. |
+| `MAPBOX_INVALID_BOUNDARY_PAYLOAD` | Invalid payload. Expected a boundaries array. |
+| `MAPBOX_DRAWING_INIT_FAILED` | Unable to initialize drawing managers. |
+| `MAPBOX_DRAWING_NOT_ACTIVE` | Boundary drawing is not active. |
+| `MAPBOX_NOTHING_TO_UNDO` | No points available to undo. |
+| `MAPBOX_BOUNDARY_TOO_FEW_POINTS` | At least 3 points are required. |
+| `MAPBOX_BOUNDARY_SAVE_FAILED` | Failed to save boundary coordinates. |
+
+### Path tracking
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_TRACKING_ALREADY_ACTIVE` | Path tracking is already active. Call stopPathTracking first. |
+| `MAPBOX_TRACKING_NOT_ACTIVE` | Path tracking is not active. |
+| `MAPBOX_TRACKING_ALREADY_PAUSED` | Path tracking is already paused. |
+| `MAPBOX_TRACKING_NOT_PAUSED` | Path tracking is not paused. Call pausePathTracking first. |
+| `MAPBOX_TRACKING_IN_PROGRESS` | Cannot load a path while path tracking is active. Stop tracking first. |
+| `MAPBOX_INVALID_PATH_POINT_COUNT` | A path requires between 2 and 20000 points. |
+| `MAPBOX_PATH_TOO_FEW_VALID_POINTS` | A path requires at least 2 valid points. |
+| `MAPBOX_PATH_LAYER_UNAVAILABLE` | Polyline annotation manager is not available. |
+| `MAPBOX_PATH_INPUT_TOO_LARGE` | Path input is too large. |
+| `MAPBOX_INVALID_PATH_JSON` | The path string is not valid JSON. |
+| `MAPBOX_PATH_POINTS_MISSING` | Path data must have a "points" array. |
+
+### Offline maps
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_REGION_ID_REQUIRED` | regionId is required. |
+| `MAPBOX_INVALID_REGION_ID` | Invalid region id. |
+| `MAPBOX_REGION_NOT_DOWNLOADED` | Offline region 'regionId' is not downloaded on this device. |
+| `MAPBOX_REGION_NOT_ISOLATED` | Offline region 'regionId' is not isolated on this device. Download it again. |
+| `MAPBOX_REGION_REQUIRES_INITIALIZE_OFFLINE` | Open this isolated region with initializeOffline. |
+| `MAPBOX_DOWNLOAD_IN_PROGRESS` | An offline region download is already in progress. |
+| `MAPBOX_INVALID_OFFLINE_REQUEST` | Invalid offline radius, zoom range, or region id. |
+| `MAPBOX_INVALID_OFFLINE_RADIUS` | Invalid offline radius. |
+| `MAPBOX_INVALID_OFFLINE_RECT` | Invalid offline rectangle. |
+| `MAPBOX_INVALID_OFFLINE_AREA` | Invalid offline area. |
+| `MAPBOX_INVALID_OFFLINE_ZOOM` | Offline zoom must be between 2 and 18 with minZoom <= maxZoom. |
+| `MAPBOX_INVALID_OFFLINE_DETAIL` | detail must be 'low', 'medium' or 'high'. |
+| `MAPBOX_DETAIL_AND_MAXZOOM_CONFLICT` | Pass either detail or maxZoom, not both. |
+| `MAPBOX_BOUNDS_AND_POLYGON_CONFLICT` | Pass either bounds or polygon, not both. |
+| `MAPBOX_INVALID_BOUNDS` | bounds must be an object with south, west, north and east. |
+| `MAPBOX_BOUNDS_OUT_OF_RANGE` | Invalid offline bounds: latitudes must be in [-90, 90], longitudes in [-180, 180]. |
+| `MAPBOX_BOUNDS_INVERTED` | Invalid offline bounds: south must be less than north and west less than east. |
+| `MAPBOX_INVALID_POLYGON` | polygon must be a GeoJSON Polygon with coordinates. |
+| `MAPBOX_INVALID_POLYGON_RING` | Each polygon ring must be an array of [longitude, latitude] positions. |
+| `MAPBOX_INVALID_POLYGON_POSITION` | Invalid polygon position: use [longitude, latitude] within valid ranges. |
+| `MAPBOX_POLYGON_TOO_FEW_POSITIONS` | Each polygon ring needs at least 3 positions. |
+| `MAPBOX_POLYGON_TOO_MANY_POSITIONS` | Polygon has too many positions (maximum n). |
+| `MAPBOX_REGION_TOO_LARGE` | Offline region exceeds the geographic or 50000-tile budget. |
+| `MAPBOX_REGION_LIMIT_REACHED` | Offline region limit reached: delete a region before downloading another (maximum n). |
+| `MAPBOX_REGION_READ_FAILED` | Failed to read offline regions. |
+| `MAPBOX_REGION_SCAN_TIMEOUT` | Timed out while checking existing offline regions. |
+| `MAPBOX_OFFLINE_STORAGE_FAILED` | Failed to prepare isolated offline storage. |
+| `MAPBOX_OFFLINE_STORAGE_UNAVAILABLE` | Offline storage is unavailable. |
+| `MAPBOX_DOWNLOAD_START_FAILED` | Failed to start offline download. |
+| `MAPBOX_STYLE_PACK_DOWNLOAD_FAILED` | Failed to create style pack options. |
+| `MAPBOX_TILE_DOWNLOAD_FAILED` | Failed to create tile region options. |
+| `MAPBOX_REGION_STATE_SAVE_FAILED` | Failed to save offline region state. |
+| `MAPBOX_DOWNLOAD_CANCELLED` | `cancelOfflineDownload()` stopped the download. Treat as a cancellation. |
+| `MAPBOX_SIZE_ESTIMATE_FAILED` | Failed to estimate offline region size. |
+| `MAPBOX_INVALID_BYTES_PER_TILE` | bytesPerTile must be a positive number up to 10 MiB. |
+| `MAPBOX_STORAGE_READ_FAILED` | Failed to read available storage. |
+| `MAPBOX_REGION_DELETE_FAILED` | Failed to delete offline region. (iOS: Failed to update offline region state. |
+
+### Style & layers
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_STYLE_NOT_LOADED` | Style is not loaded. |
+| `MAPBOX_STYLE_LOAD_IN_PROGRESS` | A style load is already in progress. Await its completion first. |
+| `MAPBOX_STYLE_LOAD_TIMEOUT` | Style loading timed out after 30 seconds. |
+| `MAPBOX_STYLE_LOAD_FAILED` | Map style failed to load. |
+| `MAPBOX_STYLE_RESULT_FAILED` | Failed to create style completion result. |
+| `MAPBOX_LAYER_ID_REQUIRED` | layerId is required |
+| `MAPBOX_LAYER_NOT_FOUND` | Layer not found in current style: layerId |
+| `MAPBOX_LAYER_VISIBILITY_FAILED` | Failed to change layer visibility. |
+| `MAPBOX_GROUP_ID_REQUIRED` | groupId is required |
+| `MAPBOX_STYLE_LAYERS_UNAVAILABLE` | Unable to retrieve style JSON. |
+| `MAPBOX_GROUP_PARTIAL_FAILURE` | `setLayerGroupVisibility` matched layers but could not update any of them; details are in the device log. |
+| `MAPBOX_GROUP_VISIBILITY_FAILED` | Updating the group visibility failed. |
+| `MAPBOX_GROUP_LAYERS_READ_FAILED` | Failed to retrieve group layers. |
+| `MAPBOX_STYLE_SERIALIZE_FAILED` | Failed to serialize updated style JSON. |
+| `MAPBOX_STYLE_INSPECTION_FAILED` | Reading the loaded style failed. |
+| `MAPBOX_OVERLAYS_REQUIRED` | overlays must be a non-empty array. |
+| `MAPBOX_INVALID_OVERLAY` | Each overlay requires a non-empty groupId and boolean visible. |
+| `MAPBOX_DUPLICATE_OVERLAY_GROUP` | Duplicate overlay groupId. |
+
+### Build (cordova hook)
+
+| Code | Meaning |
+|---|---|
+| `MAPBOX_SECRET_TOKEN_IN_BUILD` | Build only: `MAPBOX_ACCESS_TOKEN` is not a public `pk.*` token. The build fails. |
+| `MAPBOX_INVALID_CONFIG_XML` | Build only: config.xml has an invalid character reference. The build fails. |
+
 
 ## Actions
 
@@ -271,12 +453,13 @@ away even though the map on the next screen opens successfully. Cancellation is
 not a rendering failure, and cancelled operations must not report success or
 continue their old initialization chain.
 
-The JavaScript bridge identifies lifecycle and superseded-location cancellations
-with `error.code === 'MAPBOX_OPERATION_CANCELLED'`, `error.name ===
-'MapboxCancellationError'` and `error.action` (the cancelled method).
-`MapboxPlugin.isCancellationError(error)` also recognizes the exact legacy native
-cancellation strings. It does not classify permission denial, disabled location
-services or an unavailable location as cancellation.
+Lifecycle cancellations reject with the error code `'MAPBOX_OPERATION_CANCELLED'`;
+cancelled and superseded location requests reject with
+`'MAPBOX_LOCATION_REQUEST_CANCELLED'` and `'MAPBOX_LOCATION_REQUEST_SUPERSEDED'`.
+`MapboxPlugin.isCancellationError(error)` is `true` for all of these and for
+`'MAPBOX_DOWNLOAD_CANCELLED'`. It does not classify permission denial, disabled
+location services or an unavailable location as cancellation. See
+[Error codes](#error-codes).
 
 In an OutSystems asynchronous JavaScript action, replace the terminal
 `.catch($reject)` on the map startup/location chain with:
@@ -300,10 +483,9 @@ requesting location. Call close on screen destruction; avoid delayed cleanup
 that can close a newer screen's map. This handler change is required in the
 consuming app: the plugin cannot decide which user-facing error handlers to hide.
 
-`Unable to get current location.` is a separate Android failure: the current
-implementation requests a completely fresh fix with a five-second deadline and
-can receive no location. Do not suppress it as cancellation or treat it as a map
-initialization failure. Keep the map usable when location is unavailable and
+`MAPBOX_LOCATION_TIMEOUT` and `MAPBOX_LOCATION_FIX_INVALID` are separate failures:
+the device produced no usable location in time. Do not suppress them as cancellation
+or treat them as a map initialization failure. Keep the map usable when location is unavailable and
 offer a retry; inspect permissions, enabled location services and device logs
 if it persists. Do not repeatedly request location from both OnReady and render
 callbacks, which can supersede an in-flight request.
@@ -760,16 +942,17 @@ A Promise that resolves with `{ id: string }`.
 
 #### Errors
 
-The Promise rejects with one of these messages:
+The Promise rejects with one of these error codes:
 
-| Message | Cause |
+| Code | Cause |
 |---|---|
-| `Map is not initialized.` | `initialize` has not completed, or the map was closed. |
-| `Invalid coordinates: latitude must be in [-90, 90], longitude in [-180, 180].` | Coordinates out of range. |
-| `Marker imageUrl must be an HTTPS URL on an allowed host or a base64 image data URI up to 256 KiB.` | `imageUrl` is not an [allowed image source](#marker-image-sources). |
-| `Marker unavailable or marker/id limit exceeded.` (Android)<br>`Marker/id limit exceeded.` (iOS) | 10,000 markers already exist, or the `id` is empty or longer than 256 characters. |
-| `Invalid id: must be a string, number, or boolean.` / `Invalid id: must not be empty.` (iOS only) | Unusable `id`. |
-| `Map input exceeds the 4 MiB limit.` | The options, including any data URI, exceed 4 MiB. |
+| `MAPBOX_MAP_NOT_INITIALIZED` | `initialize` has not completed, or the map was closed. |
+| `MAPBOX_INVALID_COORDINATES` | Coordinates out of range. |
+| `MAPBOX_MARKER_IMAGE_NOT_ALLOWED` | `imageUrl` is not an [allowed image source](#marker-image-sources). |
+| `MAPBOX_MARKER_LIMIT_EXCEEDED` | 10,000 markers already exist, or the `id` is empty or longer than 256 characters. |
+| `MAPBOX_INVALID_MARKER_ID_TYPE` / `MAPBOX_EMPTY_MARKER_ID` (iOS only) | Unusable `id`. |
+| `MAPBOX_INVALID_MARKER_IMAGE` | `imageBinary` is not usable image data. |
+| `MAPBOX_INPUT_TOO_LARGE` | The options, including any data URI, exceed 4 MiB. |
 
 #### Example
 
@@ -825,14 +1008,14 @@ A Promise that resolves with no value.
 
 Every marker is validated before any marker is changed. The whole call is rejected, and existing markers are untouched, when:
 
-| Message | Cause |
+| Code | Cause |
 |---|---|
-| `Too many markers: maximum allowed is 10000.` | More than 10,000 items in the array. Checked in JavaScript. |
-| `Too many markers: maximum total is 10000.` | Existing plus new markers would exceed 10,000 when `replace` is `false`. |
-| `Invalid marker id.` | An `Id` is empty or longer than 256 characters. |
-| `Marker imageUrl must be an HTTPS URL on an allowed host or a base64 image data URI up to 256 KiB.` | An `ImageUrl` is not an [allowed image source](#marker-image-sources). |
-| `Map is not initialized.` | The map is not ready. |
-| `Map input exceeds the 4 MiB limit.` | The call's JSON exceeds 4 MiB. Many data URIs add up quickly; prefer HTTPS URLs for bulk loads. |
+| `MAPBOX_TOO_MANY_MARKERS` | More than 10,000 items in the array, or existing plus new markers would exceed 10,000 when `replace` is `false`. |
+| `MAPBOX_INVALID_MARKER_ID` | An `Id` is empty or longer than 256 characters. |
+| `MAPBOX_MARKER_IMAGE_NOT_ALLOWED` | An `ImageUrl` is not an [allowed image source](#marker-image-sources). |
+| `MAPBOX_INVALID_MARKER_IMAGE` | An `ImageBinary` is not usable image data. |
+| `MAPBOX_MAP_NOT_INITIALIZED` | The map is not ready. |
+| `MAPBOX_INPUT_TOO_LARGE` | The call's JSON exceeds 4 MiB. Many data URIs add up quickly; prefer HTTPS URLs for bulk loads. |
 
 Items with invalid coordinates do not reject the call. They are skipped silently.
 
@@ -1264,7 +1447,7 @@ MapboxPlugin.removeMarker('record-123', function () {
 ```
 
 - Success has no payload. Unknown/already removed IDs succeed without changing other markers.
-- Missing, empty, or non-string IDs fail with `markerId must be a non-empty string.`.
+- Missing, empty, or non-string IDs fail with `MAPBOX_MARKER_ID_REQUIRED`.
   Numeric record IDs must be converted to strings explicitly.
 - Without an error callback, failures reject the Promise. With callbacks, the returned
   Promise follows the callback result, just like `promise.then(success, error)`.
