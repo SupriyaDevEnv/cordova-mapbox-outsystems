@@ -12,6 +12,8 @@ It supports inline maps, behind-WebView maps, markers, current-location movement
 
 ## Style readiness and sequential OutSystems actions
 
+`initialize()` starts loading the style and automatically requests foreground location permission through the native system dialog when needed. Android accepts approximate or precise access. iOS prompts only while authorization is undetermined. The OS decides whether a dialog can appear after denial. Map loading continues independently of the permission result. This request does not turn on device location services, start tracking, or change the camera. `initializeOffline()` does not automatically prompt. Explicit location actions retain their existing permission flow.
+
 `initialize()`, `setMapStyle()` and `showOfflineRegion()` resolve only when the requested native style has loaded on Android and iOS. A fatal style-load error or a 30-second timeout rejects the operation. The timeout never signals readiness. Close cancels the pending action; late callbacks cannot complete a newer map session. Concurrent style requests are rejected: await the current request before replacing the style.
 
 In an OutSystems JavaScript element, enable asynchronous execution and call `$resolve()` only after the plugin Promise succeeds. Call `$reject(error)` on failure so the flow does not proceed to layer operations. Keep initialization, marker registration and layer changes as separate sequential actions; do not launch layer toggles from a parallel aggregate/event while initialization is pending.

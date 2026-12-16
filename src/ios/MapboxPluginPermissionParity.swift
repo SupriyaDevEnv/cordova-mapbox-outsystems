@@ -85,9 +85,17 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
             fail(action, message: "MAPBOX_LOCATION_REQUEST_CANCELLED")
         }
         pendingLocationActions.removeAll()
-        locationPermissionRequestInFlight = false
-        permissionLocationManager.delegate = nil
+        // An outstanding system dialog survives map replacement.
+        if !locationPermissionRequestInFlight { permissionLocationManager.delegate = nil }
         super.closeInternal()
+    }
+
+    override func requestInitialLocationPermission() {
+        guard permissionLocationManager.authorizationStatus == .notDetermined,
+              !locationPermissionRequestInFlight else { return }
+        locationPermissionRequestInFlight = true
+        permissionLocationManager.delegate = self
+        permissionLocationManager.requestWhenInUseAuthorization()
     }
 
     private func runWhenLocationAuthorized(_ action: PendingLocationAction) {
@@ -109,10 +117,7 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
                 self.fail(action, message: "MAPBOX_TOO_MANY_LOCATION_REQUESTS"); return
             }
             self.pendingLocationActions.append(action)
-            if !self.locationPermissionRequestInFlight {
-                self.locationPermissionRequestInFlight = true
-                self.permissionLocationManager.requestWhenInUseAuthorization()
-            }
+            self.requestInitialLocationPermission()
         }
     }
 

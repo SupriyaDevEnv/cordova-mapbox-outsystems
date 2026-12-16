@@ -194,6 +194,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         return CGFloat(number.doubleValue)
     }
 
+    func requestInitialLocationPermission() {}
+
     @objc(initialize:)
     func initialize(command: CDVInvokedUrlCommand) {
         DispatchQueue.main.async {
@@ -329,6 +331,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             self.loadReadyStyle(styleURI, status: "initialized", command: command)
+            self.requestInitialLocationPermission()
         }
     }
 

@@ -50,6 +50,12 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
     }
 
 
+    @Override
+    protected void requestInitialLocationPermission() {
+        // Never queue map initialization behind the permission dialog.
+        if (!hasLocationPermission()) requestLocationPermissionIfNeeded();
+    }
+
     private void requestLocationPermissionIfNeeded() {
         synchronized (pendingLocationActions) {
             if (locationPermissionRequestInFlight) {
@@ -58,14 +64,19 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
             locationPermissionRequestInFlight = true;
         }
 
-        cordova.requestPermissions(
-            this,
-            LOCATION_PERMISSION_REQUEST_CODE,
-            new String[] {
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            }
-        );
+        try {
+            cordova.requestPermissions(
+                this,
+                LOCATION_PERMISSION_REQUEST_CODE,
+                new String[] {
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                }
+            );
+        } catch (RuntimeException unavailable) {
+            // A host unable to display the dialog can still render the map.
+            finishLocationPermissionRequest(false);
+        }
     }
 
     @Override
@@ -79,13 +90,6 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
             return;
         }
 
-        List<PendingAction> actions;
-        synchronized (pendingLocationActions) {
-            locationPermissionRequestInFlight = false;
-            actions = new ArrayList<>(pendingLocationActions);
-            pendingLocationActions.clear();
-        }
-
         boolean granted = false;
         for (int result : grantResults) {
             if (result == PackageManager.PERMISSION_GRANTED) {
@@ -94,6 +98,16 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
             }
         }
 
+        finishLocationPermissionRequest(granted);
+    }
+
+    private void finishLocationPermissionRequest(boolean granted) {
+        List<PendingAction> actions;
+        synchronized (pendingLocationActions) {
+            locationPermissionRequestInFlight = false;
+            actions = new ArrayList<>(pendingLocationActions);
+            pendingLocationActions.clear();
+        }
         if (!granted) {
             for (PendingAction action : actions) {
                 action.callbackContext.error("MAPBOX_LOCATION_PERMISSION_DENIED");

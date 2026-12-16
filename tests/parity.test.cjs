@@ -7,6 +7,18 @@ const androidPermissions = fs.readFileSync('src/android/MapboxPluginPermissionEn
 const ios = fs.readFileSync('src/ios/MapboxPlugin.swift', 'utf8');
 const iosMarkerIcons = fs.readFileSync('src/ios/MarkerIcons.swift', 'utf8');
 
+test('only online initialization starts an optional native location request alongside style loading', () => {
+  const permissions = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
+  assert.match(android, /loadReadyStyle\(styleUrl, "initialized", callback\);\s*requestInitialLocationPermission\(\);/);
+  assert.match(ios, /loadReadyStyle\(styleURI, status: "initialized", command: command\)\s*self\.requestInitialLocationPermission\(\)/);
+  for (const source of [android, ios]) {
+    assert.equal(source.match(/requestInitialLocationPermission\(\)/g).length, 2); // declaration and call
+  }
+  assert.match(androidPermissions, /if \(!hasLocationPermission\(\)\) requestLocationPermissionIfNeeded\(\);/);
+  assert.match(permissions, /authorizationStatus == \.notDetermined,\s*!locationPermissionRequestInFlight else/);
+  assert.equal(permissions.match(/requestWhenInUseAuthorization\(\)/g).length, 1);
+});
+
 function javaMethod(name, nextName) {
   return android.split('private void ' + name + '(')[1].split('private void ' + nextName + '(')[0];
 }

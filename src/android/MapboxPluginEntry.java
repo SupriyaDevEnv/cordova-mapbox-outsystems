@@ -155,6 +155,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
     private boolean offlineRegionCameraBoundsActive;
 
     protected void cancelPendingLocationActions() { }
+    protected void requestInitialLocationPermission() { }
 
     private void runForSession(Runnable action) {
         runForGeneration(sessionGeneration, action);
@@ -747,6 +748,7 @@ if (gestures != null) {
                     .build());
 
                 loadReadyStyle(styleUrl, "initialized", callback);
+                requestInitialLocationPermission();
             } catch (Throwable e) {
                 callback.error(sanitizeError("MAPBOX_MAP_INIT_FAILED", e));
                 closeInternal();
