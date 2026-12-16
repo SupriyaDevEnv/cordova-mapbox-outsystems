@@ -13,6 +13,7 @@ It supports inline maps, behind-WebView maps, markers, current-location movement
 ## Style readiness and sequential OutSystems actions
 
 `initialize()` starts loading the style and automatically requests foreground location permission through the native system dialog when needed. Android accepts approximate or precise access. iOS prompts only while authorization is undetermined. The OS decides whether a dialog can appear after denial. Map loading continues independently of the permission result. This request does not turn on device location services, start tracking, or change the camera. `initializeOffline()` does not automatically prompt. Explicit location actions retain their existing permission flow.
+When `initialize()` does not receive an explicit `zoom` and location services are unavailable, the Android and iOS initial camera uses zoom 5. When location is available, the default remains zoom 12.
 
 `initialize()`, `setMapStyle()` and `showOfflineRegion()` resolve only when the requested native style has loaded on Android and iOS. A fatal style-load error or a 30-second timeout rejects the operation. The timeout never signals readiness. Close cancels the pending action; late callbacks cannot complete a newer map session. Concurrent style requests are rejected: await the current request before replacing the style.
 

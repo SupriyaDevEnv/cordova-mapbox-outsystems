@@ -630,7 +630,9 @@ public class MapboxPluginEntry extends CordovaPlugin {
             }
                 double latitude = options.optDouble("latitude", 0.0);
                 double longitude = options.optDouble("longitude", 0.0);
-                double zoom = finiteOption(options, "zoom", 12.0);
+                double zoom = options.has("zoom") && !options.isNull("zoom")
+                    ? finiteOption(options, "zoom", 12.0)
+                    : (locationServiceProblem() == null ? 12.0 : 5.0);
                 double bearing = finiteOption(options, "bearing", 0.0);
                 double pitch = finiteOption(options, "pitch", 0.0);
 

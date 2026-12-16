@@ -92,9 +92,14 @@ test('native source guards preserve optional bounds and enforce constraints befo
   assert.match(a, /if \(maxZoom != null\) bounds\.maxZoom\(maxZoom\)/);
   assert.ok(a.indexOf('setBounds(') < a.indexOf('setCamera('));
   assert.match(a, /setBounds\(bounds\.build\(\)\)\.isError\(\)/);
+  assert.match(a, /options\.has\("zoom"\) && !options\.isNull\("zoom"\)[\s\S]*?locationServiceProblem\(\) == null \? 12\.0 : 5\.0/);
   assert.match(i, /if minZoom != nil \|\| maxZoom != nil/);
   assert.match(i, /try mapView\.mapboxMap\.setCameraBounds/);
   assert.match(i, /maxZoom: maxZoom, minZoom: minZoom/);
+  assert.match(i, /explicitZoom = options\["zoom"\] != nil && !\(options\["zoom"\] is NSNull\)/);
+  assert.match(i, /locationServicesAvailable\(\) \? 12 : 5/);
+  assert.match(i, /CLLocationManager\.locationServicesEnabled\(\)/);
+  assert.match(i, /authorizedWhenInUse.*authorizedAlways/);
   assert.ok(i.indexOf('setCameraBounds') < i.indexOf('setCamera(to: camera)'));
   assert.ok(i.indexOf('setCameraBounds') < i.indexOf('self.mapView = mapView'));
 });

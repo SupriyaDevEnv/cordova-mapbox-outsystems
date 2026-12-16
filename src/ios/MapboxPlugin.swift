@@ -233,7 +233,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 return
             }
 
-            let zoom = self.doubleOption(options["zoom"], defaultValue: 12)
+            let explicitZoom = options["zoom"] != nil && !(options["zoom"] is NSNull)
+            let zoom = explicitZoom
+                ? self.doubleOption(options["zoom"], defaultValue: 12)
+                : (self.locationServicesAvailable() ? 12 : 5)
             let bearing = self.doubleOption(options["bearing"], defaultValue: 0)
             let pitch = self.doubleOption(options["pitch"], defaultValue: 0)
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
@@ -958,6 +961,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         isCameraFollowingUser = false
         resetRecenterAnimation()
         mapView?.camera.cancelAnimations()
+    }
+
+    private func locationServicesAvailable() -> Bool {
+        guard CLLocationManager.locationServicesEnabled() else { return false }
+        let authorization = CLLocationManager.authorizationStatus()
+        return authorization == .authorizedWhenInUse || authorization == .authorizedAlways
     }
 
     private func stopHeadingFollowMode() {
