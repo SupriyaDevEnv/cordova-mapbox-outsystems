@@ -87,19 +87,34 @@ test('native source guards preserve optional bounds and enforce constraints befo
     assert.match(body, /minZoom > maxZoom/);
     assert.match(body, /MAPBOX_ZOOM_BOUNDS_CONFLICT/);
   }
-  assert.match(a, /if \(minZoom != null \|\| maxZoom != null\)/);
+  assert.match(a, /if \(!locationAvailable && \(minZoom != null \|\| maxZoom != null\)\)/);
   assert.match(a, /if \(minZoom != null\) bounds\.minZoom\(minZoom\)/);
   assert.match(a, /if \(maxZoom != null\) bounds\.maxZoom\(maxZoom\)/);
   assert.ok(a.indexOf('setBounds(') < a.indexOf('setCamera('));
   assert.match(a, /setBounds\(bounds\.build\(\)\)\.isError\(\)/);
-  assert.match(a, /options\.has\("zoom"\) && !options\.isNull\("zoom"\)[\s\S]*?locationServiceProblem\(\) == null \? 12\.0 : 5\.0/);
-  assert.match(i, /if minZoom != nil \|\| maxZoom != nil/);
+  assert.match(a, /locationAvailable = locationServiceProblem\(\) == null;\s*double zoom = locationAvailable\s*\? finiteOption\(options, "zoom", 12\.0\)\s*: 5\.0;/);
+  assert.match(i, /if !locationAvailable && \(minZoom != nil \|\| maxZoom != nil\)/);
   assert.match(i, /try mapView\.mapboxMap\.setCameraBounds/);
   assert.match(i, /maxZoom: maxZoom, minZoom: minZoom/);
-  assert.match(i, /explicitZoom = options\["zoom"\] != nil && !\(options\["zoom"\] is NSNull\)/);
-  assert.match(i, /locationServicesAvailable\(\) \? 12 : 5/);
-  assert.match(i, /CLLocationManager\.locationServicesEnabled\(\)/);
-  assert.match(i, /authorizedWhenInUse.*authorizedAlways/);
+  assert.match(i, /locationAvailable = self\.locationServicesAvailable\(\)\s*let zoom = locationAvailable\s*\? self\.doubleOption\(options\["zoom"\], defaultValue: 12\)\s*: 5/);
+  const availability = ios.split('private func locationServicesAvailable()')[1].split('\n    }')[0];
+  assert.match(availability, /CLLocationManager\.locationServicesEnabled\(\)/);
+  assert.match(availability, /authorizedWhenInUse.*authorizedAlways/);
   assert.ok(i.indexOf('setCameraBounds') < i.indexOf('setCamera(to: camera)'));
   assert.ok(i.indexOf('setCameraBounds') < i.indexOf('self.mapView = mapView'));
+});
+
+test('availability changes update online limits before notifying auto-center', () => {
+  const android = fs.readFileSync('src/android/MapboxPluginEntry.java', 'utf8')
+    .split('protected void publishLocationAvailability()')[1].split('private String locationServiceProblem')[0];
+  assert.match(android, /activeOfflineRegionStore == null && !offlineRegionCameraBoundsActive/);
+  assert.match(android, /available \|\| initialCameraMinZoom == null \? 0\.0 : initialCameraMinZoom/);
+  assert.match(android, /available \|\| initialCameraMaxZoom == null \? 25\.5 : initialCameraMaxZoom/);
+  assert.match(android, /setBounds\(bounds\)[\s\S]*sendKeepCallback/);
+  const ios = fs.readFileSync('src/ios/MapboxPlugin.swift', 'utf8').split('func updateLocationZoomBounds')[1];
+  assert.match(ios, /activeOfflineRegionStore == nil,\s*!offlineRegionCameraBoundsActive/);
+  assert.match(ios, /maxZoom: available \? 25\.5 : \(initialCameraMaxZoom/);
+  assert.match(ios, /minZoom: available \? 0 : \(initialCameraMinZoom/);
+  const listener = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
+  assert.match(listener, /updateLocationZoomBounds\(available: available\)[\s\S]*sendKeepCallback/);
 });

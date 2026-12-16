@@ -507,10 +507,13 @@ var api = {
           if (!/^MAPBOX_LOCATION_/.test(code)) report(code);
         });
       }
-      if (!available) {
+      function showOverview() {
         api.setCamera({ zoom: 5 }).catch(function (code) {
           if (active()) report(code);
         });
+      }
+      if (!available) {
+        showOverview();
         if (typeof onAccuracy === 'function') onAccuracy(null);
         return;
       }
@@ -525,7 +528,10 @@ var api = {
         if (!receivedAccuracy && usable(fix)) onAccuracy(fix);
         if (listenerFailed) listen();
       }).catch(function (code) {
-        if (current === change && !/^MAPBOX_LOCATION_/.test(code)) report(code);
+        if (!active() || isCancellationError(code)) return;
+        if (/^MAPBOX_LOCATION_/.test(code)) {
+          if (!receivedAccuracy) showOverview();
+        } else report(code);
       });
     }, function (code) {
       if (session === lifecycleGeneration) autoCenterSession = -1;

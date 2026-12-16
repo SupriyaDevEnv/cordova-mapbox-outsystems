@@ -233,10 +233,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 return
             }
 
-            let explicitZoom = options["zoom"] != nil && !(options["zoom"] is NSNull)
-            let zoom = explicitZoom
+            let locationAvailable = self.locationServicesAvailable()
+            let zoom = locationAvailable
                 ? self.doubleOption(options["zoom"], defaultValue: 12)
-                : (self.locationServicesAvailable() ? 12 : 5)
+                : 5
             let bearing = self.doubleOption(options["bearing"], defaultValue: 0)
             let pitch = self.doubleOption(options["pitch"], defaultValue: 0)
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
@@ -270,7 +270,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 mapInitOptions: initOptions
             )
 
-            if minZoom != nil || maxZoom != nil {
+            if !locationAvailable && (minZoom != nil || maxZoom != nil) {
                 do {
                     try mapView.mapboxMap.setCameraBounds(with: CameraBoundsOptions(
                         maxZoom: maxZoom, minZoom: minZoom
@@ -2947,13 +2947,30 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         return min(zoomX, zoomY)
     }
 
+    func updateLocationZoomBounds(available: Bool) -> Bool {
+        guard let mapView = mapView, activeOfflineRegionStore == nil,
+              !offlineRegionCameraBoundsActive,
+              initialCameraMinZoom != nil || initialCameraMaxZoom != nil else { return true }
+        do {
+            try mapView.mapboxMap.setCameraBounds(with: CameraBoundsOptions(
+                maxZoom: available ? 25.5 : (initialCameraMaxZoom ?? 25.5),
+                minZoom: available ? 0 : (initialCameraMinZoom ?? 0)
+            ))
+            return true
+        } catch {
+            NSLog("MapboxPlugin: Unable to update location-dependent zoom bounds")
+            return false
+        }
+    }
+
     private func restoreInitialCameraBounds(_ command: CDVInvokedUrlCommand) -> Bool {
         guard offlineRegionCameraBoundsActive, let mapView = mapView else { return true }
+        let applyLimits = activeOfflineRegionStore != nil || !locationServicesAvailable()
         do {
             try mapView.mapboxMap.setCameraBounds(with: CameraBoundsOptions(
                 bounds: CoordinateBounds.world,
-                maxZoom: initialCameraMaxZoom,
-                minZoom: initialCameraMinZoom
+                maxZoom: applyLimits ? (initialCameraMaxZoom ?? 25.5) : 25.5,
+                minZoom: applyLimits ? (initialCameraMinZoom ?? 0) : 0
             ))
         } catch {
             sendError("MAPBOX_CAMERA_BOUNDS_RESTORE_FAILED", command)

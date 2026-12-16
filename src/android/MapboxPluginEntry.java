@@ -362,11 +362,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
                     callbackContext.error("MAPBOX_MAP_NOT_INITIALIZED");
                     return true;
                 }
-                if (availabilityCallback == null) {
-                    IntentFilter filter = new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION);
-                    filter.addAction(LocationManager.MODE_CHANGED_ACTION);
-                    cordova.getActivity().registerReceiver(availabilityReceiver, filter);
-                }
+                observeAvailability();
                 releaseCallback(availabilityCallback);
                 availabilityCallback = callbackContext;
                 lastAvailability = null;
@@ -630,9 +626,10 @@ public class MapboxPluginEntry extends CordovaPlugin {
             }
                 double latitude = options.optDouble("latitude", 0.0);
                 double longitude = options.optDouble("longitude", 0.0);
-                double zoom = options.has("zoom") && !options.isNull("zoom")
+                boolean locationAvailable = locationServiceProblem() == null;
+                double zoom = locationAvailable
                     ? finiteOption(options, "zoom", 12.0)
-                    : (locationServiceProblem() == null ? 12.0 : 5.0);
+                    : 5.0;
                 double bearing = finiteOption(options, "bearing", 0.0);
                 double pitch = finiteOption(options, "pitch", 0.0);
 
@@ -656,7 +653,8 @@ public class MapboxPluginEntry extends CordovaPlugin {
 
                 mapView = new MapView(cordova.getActivity());
 
-                if (minZoom != null || maxZoom != null) {
+                if (minZoom != null || maxZoom != null) observeAvailability();
+                if (!locationAvailable && (minZoom != null || maxZoom != null)) {
                     CameraBoundsOptions.Builder bounds = new CameraBoundsOptions.Builder();
                     if (minZoom != null) bounds.minZoom(minZoom);
                     if (maxZoom != null) bounds.maxZoom(maxZoom);
@@ -1692,6 +1690,14 @@ gestures.addOnMoveListener(moveGestureListener);
     }
 
     private CallbackContext availabilityCallback;
+    private boolean observingAvailability;
+    private void observeAvailability() {
+        if (observingAvailability) return;
+        IntentFilter filter = new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION);
+        filter.addAction(LocationManager.MODE_CHANGED_ACTION);
+        cordova.getActivity().registerReceiver(availabilityReceiver, filter);
+        observingAvailability = true;
+    }
     private Boolean lastAvailability;
     private final BroadcastReceiver availabilityReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -1700,10 +1706,22 @@ gestures.addOnMoveListener(moveGestureListener);
     };
 
     protected void publishLocationAvailability() {
-        if (availabilityCallback == null) return;
+        if (!observingAvailability || mapView == null) return;
         boolean available = locationServiceProblem() == null;
         if (lastAvailability != null && lastAvailability == available) return;
+        if (activeOfflineRegionStore == null && !offlineRegionCameraBoundsActive
+                && (initialCameraMinZoom != null || initialCameraMaxZoom != null)) {
+            CameraBoundsOptions bounds = new CameraBoundsOptions.Builder()
+                .minZoom(available || initialCameraMinZoom == null ? 0.0 : initialCameraMinZoom)
+                .maxZoom(available || initialCameraMaxZoom == null ? 25.5 : initialCameraMaxZoom)
+                .build();
+            if (mapView.getMapboxMap().setBounds(bounds).isError()) {
+                Log.w("MapboxPlugin", "Unable to update location-dependent zoom bounds");
+                return;
+            }
+        }
         lastAvailability = available;
+        if (availabilityCallback == null) return;
         JSONObject payload = new JSONObject();
         try { payload.put("available", available); }
         catch (JSONException error) { return; }
@@ -2949,8 +2967,9 @@ gestures.addOnMoveListener(moveGestureListener);
                 Point.fromLngLat(-180.0, -90.0),
                 Point.fromLngLat(180.0, 90.0)
             ));
-        if (initialCameraMinZoom != null) bounds.minZoom(initialCameraMinZoom);
-        if (initialCameraMaxZoom != null) bounds.maxZoom(initialCameraMaxZoom);
+        boolean applyLimits = activeOfflineRegionStore != null || locationServiceProblem() != null;
+        bounds.minZoom(applyLimits && initialCameraMinZoom != null ? initialCameraMinZoom : 0.0);
+        bounds.maxZoom(applyLimits && initialCameraMaxZoom != null ? initialCameraMaxZoom : 25.5);
         if (mapView.getMapboxMap().setBounds(bounds.build()).isError()) {
             callback.error("MAPBOX_CAMERA_BOUNDS_RESTORE_FAILED");
             return false;
@@ -5905,8 +5924,12 @@ private boolean addMarkerInternal(
         cleanupStep(() -> OfflineSwitch.getInstance().setMapboxStackConnected(true));
         cancelPendingStyle();
         pendingOverlayToggles.clear();
-        if (availabilityCallback != null) {
+        if (observingAvailability) {
+            observingAvailability = false;
+            lastAvailability = null;
             cleanupStep(() -> cordova.getActivity().unregisterReceiver(availabilityReceiver));
+        }
+        if (availabilityCallback != null) {
             releaseCallback(availabilityCallback);
             availabilityCallback = null;
         }

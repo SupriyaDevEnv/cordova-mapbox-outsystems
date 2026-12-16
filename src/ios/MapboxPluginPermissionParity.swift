@@ -55,11 +55,12 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     }
 
     private func publishLocationAvailability() {
-        guard let id = availabilityCallback else { return }
+        guard mapView != nil else { return }
         let status = permissionLocationManager.authorizationStatus
         let available = status == .authorizedAlways || status == .authorizedWhenInUse
-        guard available != lastAvailability else { return }
+        guard available != lastAvailability, updateLocationZoomBounds(available: available) else { return }
         lastAvailability = available
+        guard let id = availabilityCallback else { return }
         sendKeepCallback(id, payload: ["available": available])
     }
 
@@ -128,6 +129,7 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     override func closeInternal() {
         locationSettingsDialog?.dismiss(animated: false)
         availabilityCallback = nil
+        lastAvailability = nil
         for action in pendingLocationActions {
             fail(action, message: "MAPBOX_LOCATION_REQUEST_CANCELLED")
         }
@@ -138,10 +140,10 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     }
 
     override func requestInitialLocationPermission() {
+        permissionLocationManager.delegate = self
         guard permissionLocationManager.authorizationStatus == .notDetermined,
               !locationPermissionRequestInFlight else { return }
         locationPermissionRequestInFlight = true
-        permissionLocationManager.delegate = self
         permissionLocationManager.requestWhenInUseAuthorization()
     }
 

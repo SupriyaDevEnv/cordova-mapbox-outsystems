@@ -22,6 +22,21 @@ function expectOverview(calls) {
 }
 
 for (const platform of ['android', 'ios']) {
+  test(platform + ': no fix falls back to zoom 5 even with an explicit initial zoom', async () => {
+    const { api, calls } = host(platform);
+    const init = api.initialize({ zoom: 14 });
+    calls.at(-1).ok({ status: 'initialized' });
+    await init;
+    api.autoCenterWhenAvailable({ zoom: 15 });
+    calls.at(-1).ok({ available: true });
+    calls.at(-1).ok();
+    await Promise.resolve();
+    assert.equal(calls.at(-1).action, 'moveToCurrentLocation');
+    calls.at(-1).fail('MAPBOX_LOCATION_TIMEOUT');
+    await new Promise(resolve => setImmediate(resolve));
+    expectOverview(calls);
+  });
+
   test(platform + ': restore progress from recenter fix and recover failed accuracy stream', async () => {
     const { api, calls } = host(platform);
     const updates = [];
