@@ -566,7 +566,7 @@ If the stream has no usable reading yet, automatic centering also provides the p
 
 When location services or permission are unavailable, `autoCenterWhenAvailable` sets zoom 5 once while preserving the current center. Users can still zoom manually. Camera bounds must allow zoom 5. When location returns, the next successful recenter uses the configured zoom (15 above).
 
-For a manual recenter button, call `moveToCurrentLocation({ zoom: 15 })` directly. A missing permission triggers the system request when eligible. After a blocked Android request or an iOS denial, another tap offers app settings. Automatic centering skips that dialog. A denied move still rejects with `MAPBOX_LOCATION_PERMISSION_DENIED`. Handle this silently in the button action. After granting access in Settings, the availability listener recenters if registered. Otherwise tap again.
+For a manual recenter button, call `moveToCurrentLocation({ zoom: 18 })` directly. Each tap with permission denied or device location switched off offers Settings. Dismiss the dialog before tapping again. Android opens app permissions or device location settings as appropriate. iOS opens app settings and provides directions for device-wide Location Services. An initial permission prompt may appear first. Automatic centering skips the Settings alert. Handle `MAPBOX_LOCATION_PERMISSION_DENIED`, `MAPBOX_LOCATION_DISABLED` and `MAPBOX_LOCATION_SERVICE_UNAVAILABLE` silently in the button action. Returning from Settings uses the registered automatic centering zoom. Tap again for the manual zoom.
 
 For a single manual move when access has already been granted, use the following example.
 

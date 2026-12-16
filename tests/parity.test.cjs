@@ -9,10 +9,14 @@ const iosMarkerIcons = fs.readFileSync('src/ios/MarkerIcons.swift', 'utf8');
 
 test('manual recenter retries can offer settings after permission denial', () => {
   const permissions = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
-  assert.match(androidPermissions, /previousDenialBlockedPrompt && !locationPermissionRequestInFlight/);
+  assert.match(androidPermissions, /String problem = locationServiceProblem\(\)/);
+  assert.match(androidPermissions, /if \(!automatic\) offerLocationSettings/);
+  assert.match(androidPermissions, /Settings.ACTION_LOCATION_SOURCE_SETTINGS/);
+  assert.match(androidPermissions, /setOnDismissListener\(dialog -> locationSettingsDialog = null\)/);
   assert.match(androidPermissions, /Settings.ACTION_APPLICATION_DETAILS_SETTINGS/);
   assert.match(permissions, /case \.moveToCurrentLocation\(let command\) = action/);
-  assert.match(permissions, /guard CLLocationManager.locationServicesEnabled\(\) else/);
+  assert.match(permissions, /let servicesEnabled = CLLocationManager.locationServicesEnabled\(\)/);
+  assert.match(permissions, /offerLocationSettings\(servicesEnabled: servicesEnabled\)/);
   assert.match(permissions, /UIApplication.openSettingsURLString/);
 });
 

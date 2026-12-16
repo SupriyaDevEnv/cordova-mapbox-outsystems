@@ -24,12 +24,13 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     private var lastAvailability: Bool?
     private weak var locationSettingsDialog: UIAlertController?
 
-    private func offerLocationSettings() {
+    private func offerLocationSettings(servicesEnabled: Bool) {
         guard let presenter = mapView?.window?.rootViewController,
               presenter.presentedViewController == nil, locationSettingsDialog == nil,
               let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        let alert = UIAlertController(title: "Allow location access?",
-            message: "Allow location in app settings to center the map on your position.",
+        let alert = UIAlertController(title: servicesEnabled ? "Allow location access?" : "Turn on Location Services?",
+            message: servicesEnabled ? "Allow location in app settings to center the map on your position."
+                : "In Settings, go to Privacy & Security → Location Services and turn on Location Services.",
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in
@@ -165,11 +166,11 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
                 }
                 if status == .denied, let view = self.mapView {
                     DispatchQueue.global(qos: .userInitiated).async {
-                        guard CLLocationManager.locationServicesEnabled() else { return }
+                        let servicesEnabled = CLLocationManager.locationServicesEnabled()
                         DispatchQueue.main.async { [weak self, weak view] in
                             guard let self = self, let view = view, self.mapView === view,
                                   self.permissionLocationManager.authorizationStatus == .denied else { return }
-                            self.offerLocationSettings()
+                            self.offerLocationSettings(servicesEnabled: servicesEnabled)
                         }
                     }
                 }

@@ -1728,7 +1728,7 @@ gestures.addOnMoveListener(moveGestureListener);
         sendKeepCallback(availabilityCallback, payload);
     }
 
-    private String locationServiceProblem() {
+    protected String locationServiceProblem() {
         if (!hasLocationPermission()) return "MAPBOX_LOCATION_PERMISSION_DENIED";
         LocationManager manager = (LocationManager) cordova.getActivity().getSystemService(Context.LOCATION_SERVICE);
         if (manager == null) return "MAPBOX_LOCATION_SERVICE_UNAVAILABLE";

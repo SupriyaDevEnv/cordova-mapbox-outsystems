@@ -106,7 +106,7 @@ test('native source guards preserve optional bounds and enforce constraints befo
 
 test('availability changes update online limits before notifying auto-center', () => {
   const android = fs.readFileSync('src/android/MapboxPluginEntry.java', 'utf8')
-    .split('protected void publishLocationAvailability()')[1].split('private String locationServiceProblem')[0];
+    .split('protected void publishLocationAvailability()')[1].split('protected String locationServiceProblem')[0];
   assert.match(android, /activeOfflineRegionStore == null && !offlineRegionCameraBoundsActive/);
   assert.match(android, /available \|\| initialCameraMinZoom == null \? 0\.0 : initialCameraMinZoom/);
   assert.match(android, /available \|\| initialCameraMaxZoom == null \? 25\.5 : initialCameraMaxZoom/);
