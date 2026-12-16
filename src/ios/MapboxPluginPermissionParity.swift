@@ -1,5 +1,7 @@
 import Foundation
 import CoreLocation
+import UIKit
+import MapboxMaps
 
 /// Adds a first-run location authorization flow in front of MapboxPluginParity.
 /// Location-dependent Cordova actions are queued while iOS shows the native
@@ -20,6 +22,22 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     private var locationPermissionRequestInFlight = false
     private var availabilityCallback: String?
     private var lastAvailability: Bool?
+    private weak var locationSettingsDialog: UIAlertController?
+
+    private func offerLocationSettings() {
+        guard let presenter = mapView?.window?.rootViewController,
+              presenter.presentedViewController == nil, locationSettingsDialog == nil,
+              let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        let alert = UIAlertController(title: "Allow location access?",
+            message: "Allow location in app settings to center the map on your position.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in
+            UIApplication.shared.open(url)
+        })
+        locationSettingsDialog = alert
+        presenter.present(alert, animated: true)
+    }
 
     @objc(registerLocationAvailabilityCallback:)
     func registerLocationAvailabilityCallback(command: CDVInvokedUrlCommand) {
@@ -108,6 +126,7 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     }
 
     override func closeInternal() {
+        locationSettingsDialog?.dismiss(animated: false)
         availabilityCallback = nil
         for action in pendingLocationActions {
             fail(action, message: "MAPBOX_LOCATION_REQUEST_CANCELLED")
@@ -136,6 +155,23 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
                 return
             }
 
+            if case .moveToCurrentLocation(let command) = action {
+                let options = command.argument(at: 0) as? [String: Any]
+                if options?["automatic"] as? Bool == true {
+                    self.fail(action, message: "MAPBOX_LOCATION_PERMISSION_DENIED")
+                    return
+                }
+                if status == .denied, let view = self.mapView {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        guard CLLocationManager.locationServicesEnabled() else { return }
+                        DispatchQueue.main.async { [weak self, weak view] in
+                            guard let self = self, let view = view, self.mapView === view,
+                                  self.permissionLocationManager.authorizationStatus == .denied else { return }
+                            self.offerLocationSettings()
+                        }
+                    }
+                }
+            }
             if status == .denied || status == .restricted {
                 self.fail(action, message: "MAPBOX_LOCATION_PERMISSION_DENIED")
                 return

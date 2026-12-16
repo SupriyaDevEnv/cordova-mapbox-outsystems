@@ -67,7 +67,7 @@ for (const platform of ['android', 'ios']) {
     calls[2].ok();
     await Promise.resolve();
     assert.equal(calls[3].action, 'moveToCurrentLocation');
-    assert.deepEqual(Object.keys(calls[3].args[0]), ['zoom']);
+    assert.deepEqual({ ...calls[3].args[0] }, { zoom: 15, automatic: true });
     listener.ok({ available: false });
     expectOverview(calls);
     calls[1].ok({ accuracy: 99 });

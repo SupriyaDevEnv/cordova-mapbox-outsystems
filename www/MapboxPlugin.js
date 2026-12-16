@@ -477,6 +477,7 @@ var api = {
     var moveOptions = Object.assign({}, options);
     var onAccuracy = moveOptions.onAccuracyChanged;
     delete moveOptions.onAccuracyChanged;
+    moveOptions.automatic = true;
     var available;
     var change = 0;
     function report(code) {

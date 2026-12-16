@@ -7,6 +7,15 @@ const androidPermissions = fs.readFileSync('src/android/MapboxPluginPermissionEn
 const ios = fs.readFileSync('src/ios/MapboxPlugin.swift', 'utf8');
 const iosMarkerIcons = fs.readFileSync('src/ios/MarkerIcons.swift', 'utf8');
 
+test('manual recenter retries can offer settings after permission denial', () => {
+  const permissions = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
+  assert.match(androidPermissions, /previousDenialBlockedPrompt && !locationPermissionRequestInFlight/);
+  assert.match(androidPermissions, /Settings.ACTION_APPLICATION_DETAILS_SETTINGS/);
+  assert.match(permissions, /case \.moveToCurrentLocation\(let command\) = action/);
+  assert.match(permissions, /guard CLLocationManager.locationServicesEnabled\(\) else/);
+  assert.match(permissions, /UIApplication.openSettingsURLString/);
+});
+
 test('only online initialization starts an optional native location request alongside style loading', () => {
   const permissions = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
   assert.match(android, /loadReadyStyle\(styleUrl, "initialized", callback\);\s*requestInitialLocationPermission\(\);/);
