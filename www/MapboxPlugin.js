@@ -486,24 +486,43 @@ var api = {
       if (session !== lifecycleGeneration || available === state.available) return;
       available = state.available;
       var current = ++change;
-      if (typeof onAccuracy === 'function') {
-        if (!available) {
-          onAccuracy(null);
-          return;
-        }
+      var receivedAccuracy = false;
+      var listenerFailed = false;
+      function active() {
+        return current === change && session === lifecycleGeneration;
+      }
+      function usable(data) {
+        return data && Number.isFinite(data.accuracy) && data.accuracy >= 0 &&
+          data.gpsStatus !== 'lost' && data.gpsStatus !== 'waiting';
+      }
+      function listen() {
         api.onLocationAccuracyChanged(function (data) {
-          if (current === change && session === lifecycleGeneration) onAccuracy(data);
+          if (!active()) return;
+          if (usable(data)) receivedAccuracy = true;
+          onAccuracy(data);
         }, function (code) {
-          if (current !== change || session !== lifecycleGeneration) return;
-          onAccuracy(null);
+          if (!active()) return;
+          listenerFailed = true;
           if (!/^MAPBOX_LOCATION_/.test(code)) report(code);
         });
       }
-      if (!available) return;
+      if (!available) {
+        api.setCamera({ zoom: 5 }).catch(function (code) {
+          if (active()) report(code);
+        });
+        if (typeof onAccuracy === 'function') onAccuracy(null);
+        return;
+      }
+      if (typeof onAccuracy === 'function') listen();
       api.enableUserLocation().then(function () {
-        if (session === lifecycleGeneration && current === change) {
+        if (active()) {
           return api.moveToCurrentLocation(moveOptions);
         }
+      }).then(function (fix) {
+        if (!active() || typeof onAccuracy !== 'function') return;
+        // The first fix can arrive before the accuracy stream is ready after GPS resumes.
+        if (!receivedAccuracy && usable(fix)) onAccuracy(fix);
+        if (listenerFailed) listen();
       }).catch(function (code) {
         if (current === change && !/^MAPBOX_LOCATION_/.test(code)) report(code);
       });

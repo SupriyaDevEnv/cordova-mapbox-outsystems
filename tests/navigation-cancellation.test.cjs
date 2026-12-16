@@ -14,13 +14,51 @@ function host(platform) {
   return { api: context.module.exports, calls };
 }
 
+function expectOverview(calls) {
+  const camera = calls.pop();
+  assert.equal(camera.action, 'setCamera');
+  assert.deepEqual({ ...camera.args[0] }, { zoom: 5 });
+  camera.ok();
+}
+
 for (const platform of ['android', 'ios']) {
+  test(platform + ': restore progress from recenter fix and recover failed accuracy stream', async () => {
+    const { api, calls } = host(platform);
+    const updates = [];
+    api.autoCenterWhenAvailable({ zoom: 15 }, data => assert.fail(data));
+    // Use a fresh session with a progress listener.
+    const init = api.initialize({});
+    calls.at(-1).ok({ status: 'initialized' });
+    await init;
+    api.autoCenterWhenAvailable({ zoom: 15, onAccuracyChanged: data => updates.push(data && data.accuracy) });
+    const listener = calls.at(-1);
+    listener.ok({ available: true });
+    calls.at(-2).ok({ accuracy: 6 });
+    calls.at(-1).ok();
+    await Promise.resolve();
+    calls.at(-1).ok({ accuracy: 25 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(updates, [6]);
+    listener.ok({ available: false });
+    expectOverview(calls);
+    listener.ok({ available: true });
+    calls.at(-2).fail('MAPBOX_LOCATION_DISABLED');
+    calls.at(-1).ok();
+    await Promise.resolve();
+    calls.at(-1).ok({ accuracy: 12 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.at(-1).action, 'registerLocationAccuracyCallback');
+    calls.at(-1).ok({ accuracy: 7 });
+    assert.deepEqual(updates, [6, null, 12, 7]);
+  });
+
   test(platform + ': automatic accuracy listener resumes after GPS is restored', async () => {
     const { api, calls } = host(platform);
     const updates = [];
     api.autoCenterWhenAvailable({ zoom: 15, onAccuracyChanged: data => updates.push(data) });
     const listener = calls[0];
     listener.ok({ available: false });
+    expectOverview(calls);
     assert.equal(calls.length, 1);
     listener.ok({ available: true });
     listener.ok({ available: true });
@@ -31,6 +69,7 @@ for (const platform of ['android', 'ios']) {
     assert.equal(calls[3].action, 'moveToCurrentLocation');
     assert.deepEqual(Object.keys(calls[3].args[0]), ['zoom']);
     listener.ok({ available: false });
+    expectOverview(calls);
     calls[1].ok({ accuracy: 99 });
     listener.ok({ available: true });
     assert.equal(calls[4].action, 'registerLocationAccuracyCallback');
@@ -51,6 +90,8 @@ for (const platform of ['android', 'ios']) {
     const listener = calls[0];
     assert.equal(listener.action, 'registerLocationAvailabilityCallback');
     listener.ok({ available: false });
+    expectOverview(calls);
+    listener.ok({ available: false });
     assert.equal(calls.length, 1);
     listener.ok({ available: true });
     listener.ok({ available: true });
@@ -62,9 +103,11 @@ for (const platform of ['android', 'ios']) {
     assert.equal(calls[2].args[0].zoom, 15);
     calls[2].fail('MAPBOX_LOCATION_DISABLED');
     listener.ok({ available: false });
+    expectOverview(calls);
     listener.ok({ available: true });
     assert.equal(calls[3].action, 'enableUserLocation');
     listener.ok({ available: false });
+    expectOverview(calls);
     calls[3].ok();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls.length, 4);

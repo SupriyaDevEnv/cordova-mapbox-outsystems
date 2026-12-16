@@ -561,6 +561,10 @@ This registers a listener and lets the action finish immediately. If location is
 
 For GPS accuracy progress, pass an optional `onAccuracyChanged(data)` function alongside `zoom` in that same call. It receives the `onLocationAccuracyChanged` payload while location is available and `null` when unavailable. Clear progress for null, negative accuracy, or a waiting or lost fix. The listener registers again when location returns. It replaces a separate accuracy registration, so use only one of the two approaches.
 
+If the stream has no usable reading yet, automatic centering also provides the position result's `accuracy` in meters. This initial result may omit `gpsStatus`. A stream that failed during startup is registered again after a successful move.
+
+When location services or permission are unavailable, `autoCenterWhenAvailable` sets zoom 5 once while preserving the current center. Users can still zoom manually. Camera bounds must allow zoom 5. When location returns, the next successful recenter uses the configured zoom (15 above).
+
 For a single manual move without listening for availability changes, use the following example.
 
 ```javascript
