@@ -18,6 +18,32 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     private let permissionLocationManager = CLLocationManager()
     private var pendingLocationActions: [PendingLocationAction] = []
     private var locationPermissionRequestInFlight = false
+    private var availabilityCallback: String?
+    private var lastAvailability: Bool?
+
+    @objc(registerLocationAvailabilityCallback:)
+    func registerLocationAvailabilityCallback(command: CDVInvokedUrlCommand) {
+        rememberCommand(command)
+        runForSession {
+            guard self.mapView != nil else {
+                self.sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
+                return
+            }
+            self.availabilityCallback = command.callbackId
+            self.lastAvailability = nil
+            self.permissionLocationManager.delegate = self
+            self.publishLocationAvailability()
+        }
+    }
+
+    private func publishLocationAvailability() {
+        guard let id = availabilityCallback else { return }
+        let status = permissionLocationManager.authorizationStatus
+        let available = status == .authorizedAlways || status == .authorizedWhenInUse
+        guard available != lastAvailability else { return }
+        lastAvailability = available
+        sendKeepCallback(id, payload: ["available": available])
+    }
 
     @objc(enableUserLocation:)
     override func enableUserLocation(command: CDVInvokedUrlCommand) {
@@ -61,6 +87,7 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
         }
 
         let status = manager.authorizationStatus
+        publishLocationAvailability()
         if status == .notDetermined {
             return
         }
@@ -81,6 +108,7 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     }
 
     override func closeInternal() {
+        availabilityCallback = nil
         for action in pendingLocationActions {
             fail(action, message: "MAPBOX_LOCATION_REQUEST_CANCELLED")
         }

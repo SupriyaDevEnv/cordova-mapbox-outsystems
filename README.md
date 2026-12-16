@@ -548,7 +548,20 @@ window.MapboxPlugin.flyTo({
 
 ## Move To Current Location Once
 
-Use this when you want the map to move to the user location once, without continuous tracking.
+To show the blue dot and center once whenever location becomes available, run this asynchronous OutSystems JavaScript element after `initialize()` succeeds. Use it in place of the existing enable, track and move sequence.
+
+```javascript
+window.MapboxPlugin.autoCenterWhenAvailable({ zoom: 15 }, function (code) {
+    console.warn("Mapbox automatic centering", code);
+});
+$resolve();
+```
+
+This registers a listener and lets the action finish immediately. If location is already available, centering starts immediately. Otherwise the listener waits for permission and location services without displaying an error. A location timeout leaves the map usable. The next off-to-on transition triggers another attempt. Continuous camera tracking is left unchanged. Closing or reinitializing the map removes the listener. Register it again for each new map. This feature requires a native rebuild on both platforms.
+
+For GPS accuracy progress, pass an optional `onAccuracyChanged(data)` function alongside `zoom` in that same call. It receives the `onLocationAccuracyChanged` payload while location is available and `null` when unavailable. Clear progress for null, negative accuracy, or a waiting or lost fix. The listener registers again when location returns. It replaces a separate accuracy registration, so use only one of the two approaches.
+
+For a single manual move without listening for availability changes, use the following example.
 
 ```javascript
 window.MapboxPlugin.enableUserLocation()

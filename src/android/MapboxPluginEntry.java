@@ -3,6 +3,9 @@ package com.outsystems.mapbox;
 import android.Manifest;
 import android.animation.Animator;
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -354,6 +357,21 @@ public class MapboxPluginEntry extends CordovaPlugin {
         }
 
         switch (action) {
+            case "registerLocationAvailabilityCallback":
+                if (mapView == null) {
+                    callbackContext.error("MAPBOX_MAP_NOT_INITIALIZED");
+                    return true;
+                }
+                if (availabilityCallback == null) {
+                    IntentFilter filter = new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION);
+                    filter.addAction(LocationManager.MODE_CHANGED_ACTION);
+                    cordova.getActivity().registerReceiver(availabilityReceiver, filter);
+                }
+                releaseCallback(availabilityCallback);
+                availabilityCallback = callbackContext;
+                lastAvailability = null;
+                publishLocationAvailability();
+                return true;
             case "registerCloseCallback":
                 releaseCallback(closeCallback);
                 closeCallback = callbackContext;
@@ -1669,6 +1687,25 @@ gestures.addOnMoveListener(moveGestureListener);
             }
             public void failed(String message) { callback.error(message); }
         });
+    }
+
+    private CallbackContext availabilityCallback;
+    private Boolean lastAvailability;
+    private final BroadcastReceiver availabilityReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            publishLocationAvailability();
+        }
+    };
+
+    protected void publishLocationAvailability() {
+        if (availabilityCallback == null) return;
+        boolean available = locationServiceProblem() == null;
+        if (lastAvailability != null && lastAvailability == available) return;
+        lastAvailability = available;
+        JSONObject payload = new JSONObject();
+        try { payload.put("available", available); }
+        catch (JSONException error) { return; }
+        sendKeepCallback(availabilityCallback, payload);
     }
 
     private String locationServiceProblem() {
@@ -5866,6 +5903,11 @@ private boolean addMarkerInternal(
         cleanupStep(() -> OfflineSwitch.getInstance().setMapboxStackConnected(true));
         cancelPendingStyle();
         pendingOverlayToggles.clear();
+        if (availabilityCallback != null) {
+            cleanupStep(() -> cordova.getActivity().unregisterReceiver(availabilityReceiver));
+            releaseCallback(availabilityCallback);
+            availabilityCallback = null;
+        }
         if (closeCallback != null) { closeCallback.success(); closeCallback = null; }
         for (CallbackContext pending : sessionCallbacks) {
             if (!pending.isFinished()) {
@@ -6255,6 +6297,7 @@ private boolean addMarkerInternal(
     @Override
     public void onResume(boolean multitasking) {
         super.onResume(multitasking);
+        publishLocationAvailability();
         if (mapView != null) {
             mapView.onStart();
         }

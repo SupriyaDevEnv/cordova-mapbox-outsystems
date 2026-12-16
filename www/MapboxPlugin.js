@@ -1,6 +1,7 @@
 var nativeExec = require('cordova/exec');
 var callbacks = new Set();
 var lifecycleGeneration = 0;
+var autoCenterSession = -1;
 // Every failure reaches the app as one error code string, such as 'MAPBOX_TOKEN_MISSING'.
 // No message text is ever passed on.
 var CANCELLATION_CODES = {
@@ -466,6 +467,50 @@ var api = {
     // An explicit caller takes ownership until the next initialize.
     stopTouchRegions();
     return call('setTouchableRects', [rects || []]);
+  },
+
+  // Call once after initialization. Native observers emit the current state and changes.
+  autoCenterWhenAvailable: function (options, onError) {
+    var session = lifecycleGeneration;
+    if (autoCenterSession === session) return;
+    autoCenterSession = session;
+    var moveOptions = Object.assign({}, options);
+    var onAccuracy = moveOptions.onAccuracyChanged;
+    delete moveOptions.onAccuracyChanged;
+    var available;
+    var change = 0;
+    function report(code) {
+      if (session === lifecycleGeneration && onError && !isCancellationError(code)) onError(code);
+    }
+    exec(function (state) {
+      if (session !== lifecycleGeneration || available === state.available) return;
+      available = state.available;
+      var current = ++change;
+      if (typeof onAccuracy === 'function') {
+        if (!available) {
+          onAccuracy(null);
+          return;
+        }
+        api.onLocationAccuracyChanged(function (data) {
+          if (current === change && session === lifecycleGeneration) onAccuracy(data);
+        }, function (code) {
+          if (current !== change || session !== lifecycleGeneration) return;
+          onAccuracy(null);
+          if (!/^MAPBOX_LOCATION_/.test(code)) report(code);
+        });
+      }
+      if (!available) return;
+      api.enableUserLocation().then(function () {
+        if (session === lifecycleGeneration && current === change) {
+          return api.moveToCurrentLocation(moveOptions);
+        }
+      }).catch(function (code) {
+        if (current === change && !/^MAPBOX_LOCATION_/.test(code)) report(code);
+      });
+    }, function (code) {
+      if (session === lifecycleGeneration) autoCenterSession = -1;
+      report(code);
+    }, SERVICE, 'registerLocationAvailabilityCallback', []);
   },
 
   enableUserLocation: function () {

@@ -15,6 +15,67 @@ function host(platform) {
 }
 
 for (const platform of ['android', 'ios']) {
+  test(platform + ': automatic accuracy listener resumes after GPS is restored', async () => {
+    const { api, calls } = host(platform);
+    const updates = [];
+    api.autoCenterWhenAvailable({ zoom: 15, onAccuracyChanged: data => updates.push(data) });
+    const listener = calls[0];
+    listener.ok({ available: false });
+    assert.equal(calls.length, 1);
+    listener.ok({ available: true });
+    listener.ok({ available: true });
+    assert.equal(calls[1].action, 'registerLocationAccuracyCallback');
+    calls[1].ok({ accuracy: 8 });
+    calls[2].ok();
+    await Promise.resolve();
+    assert.equal(calls[3].action, 'moveToCurrentLocation');
+    assert.deepEqual(Object.keys(calls[3].args[0]), ['zoom']);
+    listener.ok({ available: false });
+    calls[1].ok({ accuracy: 99 });
+    listener.ok({ available: true });
+    assert.equal(calls[4].action, 'registerLocationAccuracyCallback');
+    calls[1].ok({ accuracy: 98 });
+    calls[4].ok({ accuracy: 4 });
+    const closing = api.close();
+    calls.at(-1).ok();
+    await closing;
+    calls[4].ok({ accuracy: 5 });
+    assert.deepEqual(updates, [null, { accuracy: 8 }, null, { accuracy: 4 }]);
+  });
+
+  test(platform + ': auto center once per availability transition, without camera tracking', async () => {
+    const { api, calls } = host(platform);
+    const errors = [];
+    api.autoCenterWhenAvailable({ zoom: 15 }, e => errors.push(e));
+    api.autoCenterWhenAvailable({ zoom: 15 });
+    const listener = calls[0];
+    assert.equal(listener.action, 'registerLocationAvailabilityCallback');
+    listener.ok({ available: false });
+    assert.equal(calls.length, 1);
+    listener.ok({ available: true });
+    listener.ok({ available: true });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].action, 'enableUserLocation');
+    calls[1].ok();
+    await Promise.resolve();
+    assert.equal(calls[2].action, 'moveToCurrentLocation');
+    assert.equal(calls[2].args[0].zoom, 15);
+    calls[2].fail('MAPBOX_LOCATION_DISABLED');
+    listener.ok({ available: false });
+    listener.ok({ available: true });
+    assert.equal(calls[3].action, 'enableUserLocation');
+    listener.ok({ available: false });
+    calls[3].ok();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 4);
+    assert.deepEqual(errors, []);
+    const closing = api.close();
+    calls.at(-1).ok();
+    await closing;
+    listener.ok({ available: true });
+    assert.equal(calls.length, 5);
+  });
+
   test(`${platform}: navigate away with location pending, then reopen without stale delivery`, async () => {
     const { api, calls } = host(platform);
     const first = api.initialize({});

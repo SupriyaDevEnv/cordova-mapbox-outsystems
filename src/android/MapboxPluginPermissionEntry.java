@@ -99,6 +99,7 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
         }
 
         finishLocationPermissionRequest(granted);
+        cordova.getActivity().runOnUiThread(this::publishLocationAvailability);
     }
 
     private void finishLocationPermissionRequest(boolean granted) {

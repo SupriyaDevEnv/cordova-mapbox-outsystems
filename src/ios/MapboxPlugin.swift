@@ -4504,7 +4504,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         commandDelegate.send(result, callbackId: command.callbackId)
     }
 
-    private func sendKeepCallback(_ callbackId: String?, payload: [String: Any]) {
+    func sendKeepCallback(_ callbackId: String?, payload: [String: Any]) {
         guard let callbackId = callbackId else {
             return
         }
