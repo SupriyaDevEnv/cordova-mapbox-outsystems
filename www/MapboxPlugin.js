@@ -870,4 +870,32 @@ if (typeof window !== 'undefined') {
   window.MapboxPlugin = window.MapboxPlugin || api;
 }
 
+// Load the multi-style coordinator only when the application opts in.
+api.getSelectedAreaBounds = function (rect) {
+  if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ||
+      rect.width <= 0 || rect.height <= 0) return Promise.reject('MAPBOX_INVALID_OFFLINE_RECT');
+  return api.estimateOfflineRegionSizeForRect(rect).then(function (r) {
+    return { bounds: r.bounds, polygon: r.polygon, center: r.center };
+  });
+};
+
+var coordinator;
+api.configureOfflineStyles = function (options) {
+  if (!coordinator) coordinator = require('./OfflineMaps')(api, call, function () {
+    return lifecycleGeneration;
+  }, function () {
+    callbacks.forEach(function (record) {
+      if (record.action === 'offlineMarkerThumbnail') {
+        record.active = false;
+        callbacks.delete(record);
+        record.error('MAPBOX_DOWNLOAD_CANCELLED');
+      }
+    });
+  }, undefined, forgetPendingMarkerImages);
+  return coordinator(options);
+};
+['downloadOfflineMarkerImages', 'setMarkerGroupVisibility', 'getOfflineRegionStatus', 'getMarkersInArea'].forEach(function (key) {
+  api[key] = function () { return Promise.reject('MAPBOX_OFFLINE_STYLES_REQUIRED'); };
+});
+
 module.exports = api;

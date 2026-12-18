@@ -13,6 +13,7 @@
         <clobbers target="MapboxPlugin" />
     </js-module>
     <js-module name="AndroidTouchRegions" src="www/AndroidTouchRegions.js" />
+    <js-module name="OfflineMaps" src="www/OfflineMaps.js" />
     <js-module name="MarkerImageSource" src="www/MarkerImageSource.js" />
 
     <!-- Runtime public token. Configured only via OutSystems Extensibility Configuration. Token must NOT be passed from JavaScript. -->

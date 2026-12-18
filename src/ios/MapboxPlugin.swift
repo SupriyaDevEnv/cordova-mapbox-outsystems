@@ -377,8 +377,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
     private func offlineRegionTileStore(_ regionId: String) throws -> TileStore {
         _ = TileStore.default
-        let tilePath = try offlineRegionDirectory(regionId, create: true)
-            .appendingPathComponent("tiles", isDirectory: true)
+        if isOfflineRegionMarkedComplete(regionId), sharedStyleURLs(regionId).isEmpty,
+           let legacy = existingOfflineRegionTileStore(regionId) { return legacy }
+        let tilePath = try offlineRegionRoot(create: true)
+            .appendingPathComponent("shared-tiles", isDirectory: true)
         try FileManager.default.createDirectory(at: tilePath, withIntermediateDirectories: true)
         return TileStore.shared(for: tilePath)
     }
@@ -391,8 +393,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     }
 
     private func offlineRegionDataPath(_ regionId: String) throws -> URL {
-        let path = try offlineRegionDirectory(regionId, create: true)
-            .appendingPathComponent("map-data", isDirectory: true)
+        let legacy = isOfflineRegionMarkedComplete(regionId) && sharedStyleURLs(regionId).isEmpty
+        let path: URL
+        if legacy {
+            path = try offlineRegionDirectory(regionId, create: true).appendingPathComponent("map-data", isDirectory: true)
+        } else {
+            path = try offlineRegionRoot(create: true).appendingPathComponent("shared-data", isDirectory: true)
+        }
         try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
         return path
     }
@@ -404,11 +411,20 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         )
     }
 
+    private var downloadStyles: [StyleURI] = []
+
+    private func sharedStyleURLs(_ id: String) -> [String] {
+        guard let directory = try? offlineRegionDirectory(id, create: false),
+              let data = try? Data(contentsOf: directory.appendingPathComponent(".complete")),
+              let urls = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return urls
+    }
+
     private func setOfflineRegionComplete(_ regionId: String, complete: Bool) throws {
         let marker = try offlineRegionDirectory(regionId, create: true)
             .appendingPathComponent(".complete")
         if complete {
-            try Data().write(to: marker, options: .atomic)
+            try JSONEncoder().encode(downloadStyles.map { $0.rawValue }).write(to: marker, options: .atomic)
         } else if FileManager.default.fileExists(atPath: marker.path) {
             try FileManager.default.removeItem(at: marker)
         }
@@ -424,13 +440,17 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
             )
-            for directory in directories {
+            for directory in directories where directory.lastPathComponent.count == 64 {
                 let values = try directory.resourceValues(forKeys: [.isDirectoryKey])
                 let tilePath = directory.appendingPathComponent("tiles", isDirectory: true)
                 if values.isDirectory == true && FileManager.default.fileExists(atPath: tilePath.path) {
                     stores.append(OfflineStoreEntry(store: TileStore.shared(for: tilePath), isolated: true))
                 }
             }
+        }
+        let shared = root.appendingPathComponent("shared-tiles", isDirectory: true)
+        if FileManager.default.fileExists(atPath: shared.path) {
+            stores.append(OfflineStoreEntry(store: TileStore.shared(for: shared), isolated: true))
         }
         stores.append(OfflineStoreEntry(store: TileStore.default, isolated: false))
         return stores
@@ -551,6 +571,31 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
     }
 
+    private var coverageSubscription: AnyCancelable?
+
+    private func installOfflineCoverage(_ target: MapView, _ values: [Any]) throws {
+        guard !values.isEmpty && values.count <= maxOfflineRegions else {
+            throw OfflineAreaError(message: "MAPBOX_INVALID_OFFLINE_AREA")
+        }
+        let mask = OfflineCoverageView(frame: target.bounds)
+        mask.map = target
+        mask.polygons = try values.map { value in
+            guard let polygon = try self.offlineAreaPolygon(["polygon": value]) else {
+                throw OfflineAreaError(message: "MAPBOX_INVALID_POLYGON")
+            }
+            return polygon
+        }
+        mask.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        mask.contentMode = .redraw
+        mask.backgroundColor = .clear
+        mask.isOpaque = false
+        mask.isUserInteractionEnabled = false
+        target.insertSubview(mask, at: min(1, target.subviews.count))
+        coverageSubscription = target.mapboxMap.onCameraChanged.observe { [weak mask] _ in
+            mask?.setNeedsDisplay()
+        }
+    }
+
     private func openOfflineMapView(regionId: String, options: [String: Any],
                                     minZoom: CGFloat?, maxZoom: CGFloat?,
                                     token: String, regionStore: TileStore,
@@ -572,7 +617,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         )
         let isInline = options["inline"] as? Bool ?? false
         let behindWebView = options["behindWebView"] as? Bool ?? true
-        // A per-region cache prevents tiles previously viewed elsewhere from leaking in.
+        // Keep offline rendering separate from the browsing cache, including during creation.
+        OfflineSwitch.shared.isMapboxStackConnected = false
         let previousTileStore = MapboxMapsOptions.tileStore
         let previousDataPath = MapboxMapsOptions.dataPath
         let mapView: MapView
@@ -585,6 +631,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 frame: isInline ? self.frameFromOptions(options) : self.webView.bounds,
                 mapInitOptions: initOptions
             )
+            if let polygons = options["offlineCoverage"] as? [Any] {
+                try installOfflineCoverage(mapView, polygons)
+            }
         } catch {
             MapboxMapsOptions.tileStore = previousTileStore
             MapboxMapsOptions.dataPath = previousDataPath
@@ -657,9 +706,6 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 closeButton.trailingAnchor.constraint(equalTo: mapView.trailingAnchor, constant: -16)
             ])
         }
-
-        // Only downloaded data from now on; closeInternal() reconnects.
-        OfflineSwitch.shared.isMapboxStackConnected = false
 
         self.showDownloadedRegion(regionId: regionId, options: options, command: command)
     }
@@ -2266,6 +2312,17 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         detailedProgress: Bool
     ) {
         cancelCurrentDownload()
+        let options = command.argument(at: 0) as? [String: Any] ?? [:]
+        downloadStyles = [styleURI]
+        if let urls = options["styleUrls"] as? [String] {
+            guard urls.count == 3, Set(urls).count == 3, urls.contains(styleURI.rawValue),
+                  urls.allSatisfy({ self.styleAllowed($0) && StyleURI(rawValue: $0) != nil }) else {
+                isOfflineDownloading = false
+                sendError("MAPBOX_INVALID_OFFLINE_STYLES", command)
+                return
+            }
+            downloadStyles = urls.compactMap { StyleURI(rawValue: $0) }
+        }
         let regionStore: TileStore
         let offlineManager: OfflineManager
         do {
@@ -2317,63 +2374,87 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             return
         }
 
-        activeStylePackDownload = offlineManager.loadStylePack(
-            for: styleURI,
-            loadOptions: stylePackOptions
-        ) { progress in
-            self.runForDownload(downloadGeneration, downloadToken) {
-                self.sendOfflineProgress(
-                    phase: "style",
-                    completed: UInt64(progress.completedResourceCount),
-                    required: UInt64(progress.requiredResourceCount),
-                    completedBytes: Int64(progress.completedResourceSize)
-                )
-            }
-        } completion: { result in
-            self.runForDownload(downloadGeneration, downloadToken) {
-                switch result {
-                case .success:
-                    if detailedProgress {
-                        self.sendOfflineProgress(
-                            phase: "style-complete",
-                            completed: 1,
-                            required: 1,
-                            stage: "style",
-                            force: true
-                        )
-                    }
+        func startTiles() {
+            self.sendOfflineProgress(
+                phase: "tiles-start",
+                completed: 0,
+                required: 100,
+                force: detailedProgress
+            )
+            self.downloadOfflineTiles(
+                offlineManager: offlineManager,
+                downloadGeneration: downloadGeneration,
+                downloadToken: downloadToken,
+                regionId: regionId,
+                latitude: latitude,
+                longitude: longitude,
+                radiusKm: boundedRadiusKm,
+                minZoom: boundedMinZoom,
+                maxZoom: boundedMaxZoom,
+                styleURI: styleURI,
+                geometry: geometry,
+                wifiOnly: wifiOnly,
+                regionStore: regionStore,
+                command: command,
+                detailedProgress: detailedProgress
+            )
+        }
+
+        func loadNextStyle(_ styles: [StyleURI], _ index: Int) {
+            guard index < styles.count else { startTiles(); return }
+            self.activeStylePackDownload = offlineManager.loadStylePack(
+                for: styles[index],
+                loadOptions: stylePackOptions
+            ) { progress in
+                self.runForDownload(downloadGeneration, downloadToken) {
                     self.sendOfflineProgress(
-                        phase: "tiles-start",
-                        completed: 0,
-                        required: 100,
-                        force: detailedProgress
-                    )
-                    self.downloadOfflineTiles(
-                        offlineManager: offlineManager,
-                        downloadGeneration: downloadGeneration,
-                        downloadToken: downloadToken,
-                        regionId: regionId,
-                        latitude: latitude,
-                        longitude: longitude,
-                        radiusKm: boundedRadiusKm,
-                        minZoom: boundedMinZoom,
-                        maxZoom: boundedMaxZoom,
-                        styleURI: styleURI,
-                        geometry: geometry,
-                        wifiOnly: wifiOnly,
-                        regionStore: regionStore,
-                        command: command,
-                        detailedProgress: detailedProgress
-                    )
-                case .failure(let error):
-                    self.isOfflineDownloading = false
-                    self.sendOfflineFailure(
-                        stage: "style",
-                        message: self.sanitizeError(contextMessage: "MAPBOX_STYLE_PACK_DOWNLOAD_FAILED", error: error),
-                        command: command,
-                        reportProgress: detailedProgress
+                        phase: "style",
+                        completed: UInt64(progress.completedResourceCount),
+                        required: UInt64(progress.requiredResourceCount),
+                        completedBytes: Int64(progress.completedResourceSize)
                     )
                 }
+            } completion: { result in
+                self.runForDownload(downloadGeneration, downloadToken) {
+                    switch result {
+                    case .success:
+                        if index + 1 < styles.count {
+                            loadNextStyle(styles, index + 1)
+                            return
+                        }
+                        if detailedProgress {
+                            self.sendOfflineProgress(
+                                phase: "style-complete",
+                                completed: 1,
+                                required: 1,
+                                stage: "style",
+                                force: true
+                            )
+                        }
+                        startTiles()
+                    case .failure(let error):
+                        self.isOfflineDownloading = false
+                        self.sendOfflineFailure(
+                            stage: "style",
+                            message: self.sanitizeError(contextMessage: "MAPBOX_STYLE_PACK_DOWNLOAD_FAILED", error: error),
+                            command: command,
+                            reportProgress: detailedProgress
+                        )
+                    }
+                }
+            }
+        }
+        offlineManager.allStylePacks { result in
+            self.runForDownload(downloadGeneration, downloadToken) {
+                var missing = self.downloadStyles
+                if case .success(let packs) = result {
+                    for pack in packs where pack.requiredResourceCount > 0 &&
+                        pack.completedResourceCount >= pack.requiredResourceCount &&
+                        (pack.expires ?? .distantPast) > Date() {
+                        missing.removeAll { $0.rawValue == pack.styleURI }
+                    }
+                }
+                loadNextStyle(missing, 0)
             }
         }
     }
@@ -2396,19 +2477,18 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         detailedProgress: Bool
     ) {
         guard downloadGeneration == sessionGeneration, downloadToken == offlineDownloadToken else { return }
-        let descriptorOptions = TilesetDescriptorOptions(
-            styleURI: styleURI,
-            zoomRange: minZoom...maxZoom,
-            tilesets: nil
-        )
-        let descriptor = offlineManager.createTilesetDescriptor(for: descriptorOptions)
+        let descriptors = downloadStyles.map { uri in
+            offlineManager.createTilesetDescriptor(for: TilesetDescriptorOptions(
+                styleURI: uri, zoomRange: minZoom...maxZoom, tilesets: nil
+            ))
+        }
         let center = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         let polygon = Polygon(center: center, radius: radiusKm * 1000.0, vertices: 64)
         let area = geometry ?? polygon.geometry
 
         guard let loadOptions = TileRegionLoadOptions(
             geometry: area,
-            descriptors: [descriptor],
+            descriptors: descriptors,
             // Style and zooms are saved so showOfflineRegion can reopen the region by id.
             metadata: [
                 "regionId": regionId,
@@ -2584,11 +2664,13 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let bottomRight = mapView.mapboxMap.coordinate(for: CGPoint(x: x + width, y: y + height))
             let bottomLeft = mapView.mapboxMap.coordinate(for: CGPoint(x: x, y: y + height))
             let area = Polygon([[topLeft, topRight, bottomRight, bottomLeft, topLeft]])
-            self.sendOfflineEstimate(area: area, options: options, command: command)
+            let center = mapView.mapboxMap.coordinate(for: CGPoint(x: x + width / 2, y: y + height / 2))
+            self.sendOfflineEstimate(area: area, options: options, command: command, center: center)
         }
     }
 
-    private func sendOfflineEstimate(area: Polygon, options: [String: Any], command: CDVInvokedUrlCommand) {
+    private func sendOfflineEstimate(area: Polygon, options: [String: Any], command: CDVInvokedUrlCommand,
+                                     center: CLLocationCoordinate2D? = nil) {
         guard let minZoom = MapboxSecurity.zoom(doubleOption(options["minZoom"], defaultValue: 10)),
               let maxZoom = MapboxSecurity.zoom(doubleOption(options["maxZoom"], defaultValue: 16)), minZoom <= maxZoom else {
             sendError("MAPBOX_INVALID_OFFLINE_ZOOM", command); return
@@ -2603,7 +2685,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             minZoom: Int(minZoom), maxZoom: Int(maxZoom)
         )
         let estimatedBytes = Int64((Double(tileCount) * bytesPerTile).rounded())
-        sendSuccess([
+        var response: [String: Any] = [
             "tileCount": NSNumber(value: tileCount),
             "bytesPerTile": bytesPerTile,
             "estimatedBytes": NSNumber(value: estimatedBytes),
@@ -2620,7 +2702,14 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             "withinLimits": MapboxSecurity.offlineBounds(
                 south: box.south, west: box.west, north: box.north, east: box.east, zoom: Double(maxZoom)
             )
-        ], command)
+        ]
+        if let center = center {
+            response["center"] = ["latitude": center.latitude, "longitude": center.longitude]
+            response["polygon"] = ["type": "Polygon", "coordinates": area.coordinates.map { ring in
+                ring.map { [$0.longitude, $0.latitude] }
+            }] as [String: Any]
+        }
+        sendSuccess(response, command)
     }
 
     @objc(getAvailableStorage:)
@@ -2646,6 +2735,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     func cancelOfflineDownload(command: CDVInvokedUrlCommand) {
         rememberCommand(command)
         runForSession {
+            self.offlineIcons.cancelAll()
             let wasDownloading = self.isOfflineDownloading
             if wasDownloading {
                 self.offlineDownloadToken &+= 1
@@ -2683,6 +2773,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                                 "regionId": region.id,
                                 "sizeBytes": NSNumber(value: region.completedResourceSize),
                                 "isolated": entry.isolated,
+                                "markedComplete": self.isOfflineRegionMarkedComplete(region.id),
+                                "styleUrls": self.sharedStyleURLs(region.id),
                                 // false for a download that stopped part-way.
                                 "complete": region.requiredResourceCount > 0
                                     && region.completedResourceCount >= region.requiredResourceCount
@@ -3070,6 +3162,14 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             return
         }
 
+        guard !isOfflineDownloading else { sendError("MAPBOX_DOWNLOAD_IN_PROGRESS", command); return }
+        let shared = !sharedStyleURLs(regionId).isEmpty
+        if let root = try? offlineRegionRoot(create: false) {
+            let path = root.appendingPathComponent("shared-tiles", isDirectory: true)
+            if FileManager.default.fileExists(atPath: path.path) {
+                TileStore.shared(for: path).removeTileRegion(forId: regionId)
+            }
+        }
         let legacyStore = TileStore.default
         let isolatedStore = existingOfflineRegionTileStore(regionId)
         legacyStore.removeTileRegion(forId: regionId)
@@ -3081,7 +3181,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             return
         }
 
-        if deleteStylePack, let styleURI = StyleURI(rawValue: styleUrl) {
+        if deleteStylePack, !shared, let styleURI = StyleURI(rawValue: styleUrl) {
             let previousTileStore = MapboxMapsOptions.tileStore
             let previousDataPath = MapboxMapsOptions.dataPath
             let offlineManager: OfflineManager
@@ -3409,7 +3509,97 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     }
 
     // Markers show a plain pin until their image arrives; one download serves every marker using it.
+    @objc(hideOfflineMarkers:)
+    func hideOfflineMarkers(command: CDVInvokedUrlCommand) {
+        rememberCommand(command)
+        runForSession {
+            let options = command.argument(at: 0) as? [String: Any] ?? [:]
+            guard self.validInput(options, command) else { return }
+            guard let values = options["ids"] as? [String], values.count <= self.maxMarkers else {
+                self.sendError("MAPBOX_INVALID_MARKERS", command)
+                return
+            }
+            let ids = Set(values)
+            for id in ids {
+                self.markers.removeValue(forKey: id)
+                self.markerStyles.removeValue(forKey: id)
+            }
+            for url in Array(self.pendingMarkerImages.keys) {
+                self.pendingMarkerImages[url]?.removeAll { ids.contains($0) }
+            }
+            self.annotations?.annotations = Array(self.markers.values)
+            self.sendSuccess(command)
+        }
+    }
+
+    @objc(offlineStyleReady:)
+    func offlineStyleReady(command: CDVInvokedUrlCommand) {
+        rememberCommand(command)
+        runForSession {
+            let options = command.argument(at: 0) as? [String: Any] ?? [:]
+            guard let url = options["url"] as? String, self.styleAllowed(url) else {
+                self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
+                return
+            }
+            let previous = MapboxMapsOptions.tileStore
+            let path = MapboxMapsOptions.dataPath
+            defer {
+                MapboxMapsOptions.tileStore = previous
+                MapboxMapsOptions.dataPath = path
+            }
+            do {
+                let root = try self.offlineRegionRoot(create: false)
+                MapboxMapsOptions.tileStore = TileStore.shared(for: root.appendingPathComponent("shared-tiles", isDirectory: true))
+                MapboxMapsOptions.dataPath = root.appendingPathComponent("shared-data", isDirectory: true)
+                let manager = OfflineManager()
+                let generation = self.sessionGeneration
+                manager.allStylePacks { result in
+                    self.runForGeneration(generation) {
+                        guard case .success(let packs) = result else {
+                            self.sendError("MAPBOX_REGION_READ_FAILED", command)
+                            return
+                        }
+                        let ready = packs.contains {
+                            $0.styleURI == url && $0.requiredResourceCount > 0 &&
+                                $0.completedResourceCount >= $0.requiredResourceCount
+                        }
+                        self.sendSuccess(["ready": ready], command)
+                    }
+                }
+            } catch {
+                self.sendError("MAPBOX_OFFLINE_STORAGE_FAILED", command)
+            }
+        }
+    }
+
+    private let offlineIcons = MarkerIcons()
+
+    @objc(offlineMarkerThumbnail:)
+    func offlineMarkerThumbnail(command: CDVInvokedUrlCommand) {
+        rememberCommand(command)
+        let options = command.argument(at: 0) as? [String: Any] ?? [:]
+        let hosts = preferenceValue("MAPBOX_ALLOWED_MARKER_IMAGE_HOSTS")
+        guard validInput(options, command) else { return }
+        guard let url = options["url"] as? String, url.hasPrefix("https://"),
+              MapboxSecurity.markerImageAllowed(url, hosts: hosts) else {
+            sendError(markerImageNotAllowed, command)
+            return
+        }
+        let generation = sessionGeneration
+        offlineIcons.load(url, hosts: hosts, wifiOnly: options["wifiOnly"] as? Bool ?? false) { image in
+            let data = image?.pngData()
+            let png = data.flatMap { bytes in
+                bytes.count <= MapboxSecurity.maxMarkerImageBytes ? bytes.base64EncodedString() : nil
+            }
+            self.runForGeneration(generation) {
+                guard let png = png else { self.sendError("MAPBOX_MARKER_IMAGE_FAILED", command); return }
+                self.sendSuccess(["png": png], command)
+            }
+        }
+    }
+
     private func requestMarkerImage(id: String, imageUrl: String) {
+        if activeOfflineRegionId != nil && !imageUrl.hasPrefix("data:") { return }
         if pendingMarkerImages[imageUrl] != nil {
             pendingMarkerImages[imageUrl]?.append(id)
             return
@@ -3912,6 +4102,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
         cancelCurrentDownload()
         markerIcons.cancelAll()
+        offlineIcons.cancelAll()
+        coverageSubscription?.cancel()
+        coverageSubscription = nil
         compassSubscription?.cancel()
         compassSubscription = nil
         cancelables.forEach { $0.cancel() }
@@ -4262,7 +4455,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             recognizer.setTranslation(.zero, in: overlay)
         case .changed:
             // Dragging up tilts toward the horizon, dragging down flattens the map,
-            // matching Android. The SDK clamps pitch to the camera bounds (max 85°).
+            // matching Android. The SDK clamps pitch to the camera bounds (max 85ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â°).
             let deltaY = Double(recognizer.translation(in: overlay).y)
             let pitch = max(0, mapView.cameraState.pitch - deltaY * tiltDegreesPerPoint)
             mapView.mapboxMap.setCamera(to: CameraOptions(pitch: pitch))
@@ -4550,6 +4743,36 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let result = CDVPluginResult(status: CDVCommandStatus_ERROR, messageAs: message)
         forgetCallback(callbackId)
         commandDelegate.send(result, callbackId: callbackId)
+    }
+}
+
+private final class OfflineCoverageView: UIView {
+    weak var map: MapView?
+    var polygons: [Polygon] = []
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.setFillColor(UIColor.white.cgColor)
+        context.fill(bounds)
+        guard let map = map else { return }
+        context.setBlendMode(.clear)
+        // Each independent clear adds coverage without cancelling overlapping regions.
+        for polygon in polygons {
+            let path = CGMutablePath()
+            var valid = true
+            for ring in polygon.coordinates {
+                for (index, coordinate) in ring.enumerated() {
+                    let p = map.mapboxMap.point(for: coordinate)
+                    guard p.x.isFinite, p.y.isFinite else { valid = false; break }
+                    if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                }
+                path.closeSubpath()
+            }
+            if valid {
+                context.addPath(path)
+                context.drawPath(using: .eoFill)
+            }
+        }
     }
 }
 

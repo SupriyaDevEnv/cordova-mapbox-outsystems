@@ -1,0 +1,155 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const install = require('../www/OfflineMaps');
+const styles = ['one', 'two', 'three'].map(id => ({ id, url: 'mapbox://styles/account/' + id }));
+const polygon = {type:'Polygon',coordinates:[[[0,0],[4,0],[4,4],[0,4],[0,0]]]};
+const publicMarker = { Id: 'm1', Latitude:1, Longitude:1, CategoryId: 'water', ImageUrl: 'https://example.com/a.png' };
+
+async function setup() {
+  const calls = [], events = [], regions = new Map(), images = new Map(), refs = new Map();
+  let progress, blocked, rejectImage;
+  const snapshots = new Map();
+  const cache = {
+    read: async (table, keys) => keys.map(k => (table === 'regions' ? refs : table === 'snapshots' ? snapshots : images).get(k)),
+    save: async (id, values, snapshot) => {
+      if (snapshot) snapshots.set(id,snapshot); else snapshots.delete(id);
+      if (!values) { refs.delete(id); return; }
+      refs.set(id, Array.from(values.keys()));
+      for (const [url, png] of values) images.set(url, { png, owners: [id] });
+    }
+  };
+  const api = {
+    onOfflineDownloadProgress: fn => { progress = fn; },
+    getOfflineRegionIds: async () => ({ regions: Array.from(regions.values()) }),
+    downloadOfflineRegion: async opts => {
+      calls.push(opts);
+      for (const [phase, percent] of [['style',100],['style',2],['tiles',0],['tiles',100]])
+        progress({ phase, percent });
+      const row = { polygon:opts.polygon || polygon, regionId: opts.regionId, markedComplete: true, complete: true,
+        sizeBytes: 1048576, styleUrls: opts.styleUrls };
+      regions.set(row.regionId, row);
+      return row;
+    },
+    initializeOffline: async options => { calls.push(options); },
+    deleteOfflineRegion: async o => {regions.delete(o.regionId);},
+    cancelOfflineDownload: async () => ({cancelled:false}),
+    setMapStyle: async () => {},
+    loadMarkers: async list => calls.push(list),
+    removeMarker: async id => calls.push(id),
+    setLayerVisibility: async opts => calls.push(opts),
+    estimateOfflineRegionSize: async () => ({estimatedBytes:1048576})
+  };
+  const configure = install(api, async (action, [opts]) => {
+    if (action === 'hideOfflineMarkers') return calls.push(...opts.ids);
+    if (action === 'offlineStyleReady') return { ready: opts.url !== blocked };
+    assert.equal(action, 'offlineMarkerThumbnail');
+    calls.push(opts.url);
+    if (blocked === 'image') return new Promise((_, reject) => { rejectImage = reject; });
+    return {png:'abcd'};
+  }, () => 0, () => rejectImage('MAPBOX_DOWNLOAD_CANCELLED'), cache);
+  await configure({styles});
+  api.onOfflineDownloadProgress(p => events.push(p));
+  return {api, calls, events, configure, block: value => { blocked = value; }};
+}
+
+test('bounds uses the existing rectangle action and preserves exact polygon', async () => {
+  const geometry = {bounds:{west:3}, polygon:{coordinates:[[1]]}, center:{longitude:4}};
+  const context = { module:{}, require: () => (ok, fail, service, action) => {
+    assert.equal(action, 'estimateOfflineRegionSizeForRect'); ok(geometry);
+  }};
+  vm.runInNewContext(fs.readFileSync('www/MapboxPlugin.js','utf8'), context);
+  const api = context.module.exports;
+  const result = await api.getSelectedAreaBounds({x:0,y:0,width:10,height:15});
+  assert.equal(result.polygon, geometry.polygon);
+  await assert.rejects(api.getSelectedAreaBounds({width:0}), e => e === 'MAPBOX_INVALID_OFFLINE_RECT');
+});
+
+test('three distinct styles, requested style first and calibrated estimates', async () => {
+  const {api, calls, configure} = await setup();
+  await assert.rejects(configure({styles: [styles[0],styles[0],styles[2]]}));
+  await api.downloadOfflineRegion({ regionId:'r', styleUrl:styles[1].url });
+  assert.deepEqual(calls[0].styleUrls, [styles[1].url,styles[0].url,styles[2].url]);
+  assert.equal((await api.estimateOfflineRegionSize({})).estimatedMB, 3);
+  assert.equal((await api.estimateOfflineRegionSize({bytesPerTile:100})).estimatedMB, 1);
+});
+
+test('progress waits for persistence, deduplicates, excludes private markers and reuses images', async () => {
+  const {api, calls, events} = await setup();
+  const markers = [publicMarker, publicMarker, {...publicMarker,Id:'private',IsPublic:false,ImageUrl:'https://example.com/private'}];
+  await api.downloadOfflineRegion({regionId:'a',markers, persist:async () => {
+    assert.equal(events.at(-1).overallPercent,99);
+  }});
+  assert.equal(events.at(-1).overallPercent,100);
+  assert.ok(events.every((p,i) => !i || events[i-1].overallPercent <= p.overallPercent));
+  const next = await api.downloadOfflineRegion({regionId:'b',markers});
+  assert.equal(next.markerImages.reusedImages,1);
+  assert.deepEqual(calls.filter(v => typeof v === 'string'), [publicMarker.ImageUrl]);
+});
+
+test('missing native style and rejected persistence never report success', async () => {
+  const {api, events, block} = await setup();
+  block(styles[2].url);
+  await assert.rejects(api.downloadOfflineRegion({regionId:'r'}), e => e === 'MAPBOX_OFFLINE_INCOMPLETE');
+  assert.equal(events.at(-1).status,'failed');
+  block(null);
+  await assert.rejects(api.downloadOfflineRegion({regionId:'r', persist:async () => {throw Error();}}));
+  assert.ok(events.every(p => p.overallPercent < 100));
+});
+
+test('native thumbnail cancellation settles the job and permits retry', async () => {
+  const {api, events, block} = await setup();
+  block('image');
+  const pending = api.downloadOfflineRegion({regionId:'a',markers:[publicMarker]});
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(api.downloadOfflineRegion({regionId:'b'}),e => e === 'MAPBOX_DOWNLOAD_IN_PROGRESS');
+  assert.equal((await api.cancelOfflineDownload()).cancelled,true);
+  await assert.rejects(pending,e => e === 'MAPBOX_DOWNLOAD_CANCELLED');
+  assert.equal(events.at(-1).status,'cancelled');
+  block(null);
+  await api.downloadOfflineRegion({regionId:'b',markers:[]});
+  assert.equal(events.at(-1).status,'completed');
+});
+
+test('offline markers resolve local data and hidden groups survive style changes', async () => {
+  const {api,calls} = await setup();
+  await api.downloadOfflineRegion({regionId:'a',markers:[publicMarker]});
+  await api.initializeOffline({regionId:'a'});
+  await api.loadMarkers([publicMarker]);
+  assert.equal(calls.at(-1)[0].ImageBinary,'abcd');
+  await api.setMarkerGroupVisibility({groupId:'water',visible:false});
+  assert.equal(calls.at(-1),'m1');
+  const layer = {layerId:'roads',visible:false};
+  await api.setLayerVisibility(layer);
+  await api.setMapStyle({styleUrl:styles[2].url});
+  assert.deepEqual(calls.slice(-2),[[],layer]);
+  await api.setMarkerGroupVisibility({groupId:'water',visible:true});
+  assert.equal(calls.at(-1)[0].Id,'m1');
+  await assert.rejects(api.setMapStyle({styleUrl:'unconfigured'}));
+});
+
+test('candidate JSON is clipped to polygon with holes and counts distinct IDs', async () => {
+  const {api} = await setup();
+  const area = {type:'Polygon', coordinates:[...polygon.coordinates,[[2,2],[3,2],[3,3],[2,3],[2,2]]]};
+  const markers = [publicMarker,publicMarker,{...publicMarker,Id:'outside',Latitude:6},
+    {...publicMarker,Id:'hole',Longitude:2.5,Latitude:2.5},{...publicMarker,Id:'edge',Longitude:0}];
+  const result = await api.getMarkersInArea({markers:JSON.stringify(markers), polygon:area});
+  assert.deepEqual(result.markers.map(m=>m.Id),['m1','edge']);
+  assert.deepEqual(result.groups,[{groupId:'water',count:2}]);
+  await assert.rejects(api.getMarkersInArea({markers:[{Id:'bad'}],polygon}));
+});
+
+test('opens the union of saved coverage and restores overlapping markers once', async () => {
+  const {api,calls} = await setup();
+  await api.downloadOfflineRegion({regionId:'a',markers:[publicMarker]});
+  await api.downloadOfflineRegion({regionId:'b',markers:[publicMarker,{...publicMarker,Id:'b-only'}]});
+  await api.initializeOffline({regionId:'a'});
+  assert.equal(calls.at(-2).offlineCoverage.length,2);
+  assert.deepEqual(calls.at(-1).map(m=>m.Id),['m1','b-only']);
+  await api.deleteOfflineRegion({regionId:'b'});
+  await api.initializeOffline({regionId:'a'});
+  assert.equal(calls.at(-2).offlineCoverage.length,1);
+  assert.deepEqual(calls.at(-1).map(m=>m.Id),['m1']);
+  await assert.rejects(api.initializeOffline({regionId:'b'}),e=>e==='MAPBOX_OFFLINE_GEOMETRY_MISSING');
+});

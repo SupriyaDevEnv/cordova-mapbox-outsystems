@@ -97,8 +97,11 @@ test('cancel ignores the old download and rejects it with the shared code', () =
   const iChain = between(ios, 'private func startOfflineDownload(', 'struct OfflineAreaError');
   assert.doesNotMatch(aChain, /runForGeneration\(downloadGeneration/);
   assert.doesNotMatch(iChain, /runForGeneration\(downloadGeneration\)/);
-  assert.equal((aChain.match(/runForDownload\(downloadGeneration, downloadToken,/g) || []).length, 5);
-  assert.equal((iChain.match(/runForDownload\(downloadGeneration, downloadToken\)/g) || []).length, 6);
+  // The additional style inventory read must be guarded just like the downloads.
+  assert.match(aChain, /getAllStylePacks\(result -> runForDownload/);
+  assert.match(iChain, /allStylePacks \{ result in\s+self.runForDownload/);
+  assert.equal((aChain.match(/runForDownload\(downloadGeneration, downloadToken,/g) || []).length, 6);
+  assert.equal((iChain.match(/runForDownload\(downloadGeneration, downloadToken\)/g) || []).length, 7);
 });
 
 test('iOS rectangle downloads report detailed stages and time out during the region scan', () => {

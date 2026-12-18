@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added shared offline coverage, three-style downloads and status checks, projected selection polygons, offline marker thumbnails, group visibility and progress coordination. See docs/offline-maps-actions.md for startup and persistence hooks.
+
 - **Changed (breaking):** errors now reach the app as error codes only, never as message text. Every rejected Promise and error callback receives one code string such as `'MAPBOX_TOKEN_MISSING'` or `'MAPBOX_MAP_NOT_INITIALIZED'`; see README, Error codes, for all of them. Cancellations are no longer `Error` objects with `code`, `name` and `action`: they reject with `'MAPBOX_OPERATION_CANCELLED'`, `'MAPBOX_LOCATION_REQUEST_CANCELLED'`, `'MAPBOX_LOCATION_REQUEST_SUPERSEDED'` or `'MAPBOX_DOWNLOAD_CANCELLED'`, and `isCancellationError` recognizes those codes. Failed offline-download progress events carry the code in `message`. Underlying causes are still logged to logcat and the Xcode console.
 
 - **Fixed:** the user dot could drift and report speeds of 50 km/h or more while the phone lay still, especially indoors. Android and iOS now pass every GPS fix through the same jitter filter (`LocationJitterFilter`) before it reaches the dot, the camera, the recorded path or JavaScript: inaccurate, stale, out-of-order and impossible fixes are ignored, the dot stays still until movement is confirmed, and steps inside the fix's own accuracy circle are not recorded. Both platforms are tested against the same scenarios. See README, GPS jitter filtering.

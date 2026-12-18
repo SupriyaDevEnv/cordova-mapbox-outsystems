@@ -124,7 +124,7 @@ final class MarkerIcons: NSObject, URLSessionDataDelegate {
     }
 
     /// Loads an allowed image source off the main thread; `completion` runs on a background queue.
-    func load(_ source: String, hosts: String, completion: @escaping (UIImage?) -> Void) {
+    func load(_ source: String, hosts: String, wifiOnly: Bool = false, completion: @escaping (UIImage?) -> Void) {
         if source.hasPrefix("data:") {
             DispatchQueue.global(qos: .utility).async {
                 let payload = source.split(separator: ",", maxSplits: 1).last.map(String.init) ?? ""
@@ -142,6 +142,10 @@ final class MarkerIcons: NSObject, URLSessionDataDelegate {
             return
         }
         var request = URLRequest(url: url)
+        if wifiOnly {
+            request.allowsCellularAccess = false
+            if #available(iOS 13.0, *) { request.allowsExpensiveNetworkAccess = false }
+        }
         request.setValue("image/*", forHTTPHeaderField: "Accept")
         queue.addOperation {
             let task = self.activeSession().dataTask(with: request)

@@ -77,8 +77,12 @@ Set the consuming iOS application's minimum deployment target explicitly to **14
 - Marker `imageUrl` values must be HTTPS URLs or base64 `data:image/(png|jpeg|webp|gif)` URIs, up to 256 KiB of image data. Serve thumbnails of about 256 px; larger files show a plain pin. `MAPBOX_ALLOWED_MARKER_IMAGE_HOSTS` is an optional comma-separated build preference; when set, only those hosts (including redirect targets) are allowed. When empty (the default), any HTTPS host is allowed; set it for production builds. Android follows at most three redirects and checks each target before connecting to it. Images wider or taller than 4096 px, or larger than 4 megapixels, are rejected before decoding.
 - Numeric options that are not finite numbers, such as the strings `"NaN"` or `"Infinity"`, fall back to their defaults on both platforms. `flyTo` durations are limited to 0-10,000 ms, line widths to 0-50 and opacities to 0-1.
 - Native inputs are limited to approximately 4 MiB; at most 10,000 markers may exist at once, with marker IDs limited to 256 characters/bytes. Boundary batches allow 1,000 boundaries and 20,000 total vertices. Imported paths allow 2–20,000 points. Tracking stops location updates at the recording limit; call `stopPathTracking()` to retrieve the retained points. Stopping an empty recording returns an empty path with zero distance.
+### Shared offline maps
+
+Follow the [OutSystems integration guide](docs/offline-maps-actions.md) to enable three styles, local marker thumbnails, marker groups and overall progress. Call `configureOfflineStyles` at each startup before registering the listener. Existing callers retain single-style downloads. Configured estimates multiply the default per-style estimate by three unless you supply a measured combined `bytesPerTile`.
+
 - Offline zooms must be between 2 and 18, with `minZoom <= maxZoom`; invalid values are rejected. Both circle and rectangle downloads are checked against a conservative bounding-box diagonal of 100 km and an estimated 50,000-tile budget (including lower zooms). This can reject large/high-zoom requests that older releases accepted. Polar and antimeridian-crossing bounds are rejected. The budget is an estimate, not a byte quota; Mapbox's tile-store constraints still apply. At most 20 offline regions can be stored: downloading a new region beyond that fails with `Offline region limit reached`; delete a region first. Re-downloading an existing `regionId` always works. Pass `wifiOnly: true` to `downloadOfflineRegion` or `downloadOfflineRegionForRect` so tiles are never downloaded over mobile data (the small style download is not restricted).
-- `deleteOfflineRegion` keeps the region's style pack unless you pass `deleteStylePack: true`. Each isolated region has its own style-pack storage. Earlier releases deleted it by default.
+- New shared downloads retain shared style packs when deleted. The `deleteStylePack` option only applies to legacy storage.
 - `downloadOfflineRegion` can download a known area instead of a centre and radius. Pass either `bounds` (`{ south, west, north, east }`) or `polygon` (a GeoJSON Polygon, positions as `[longitude, latitude]`, up to 1,000 positions in total; open rings are closed for you). Passing both is rejected, and `latitude`, `longitude` and `radiusKm` are then ignored. The same zoom, 100 km and tile-budget limits apply. Without `regionId`, the id defaults to `offline-area-<timestamp>`; pass your own id so you can re-download the same area later ("Update now").
 - `downloadOfflineRegion` and `downloadOfflineRegionForRect` resolve with the details to store in your app database:
 
@@ -100,8 +104,8 @@ Set the consuming iOS application's minimum deployment target explicitly to **14
 - **Size estimates:** `estimateOfflineRegionSize(options)` takes the same area options as `downloadOfflineRegion` (centre and `radiusKm`, `bounds` or `polygon`), and `estimateOfflineRegionSizeForRect(options)` the same rectangle as `downloadOfflineRegionForRect`. Both resolve with `{ tileCount, bytesPerTile, estimatedBytes, estimatedMB, minZoom, maxZoom, bounds, withinLimits }`. `withinLimits` is false when the matching download would be rejected (too large or too many tiles). The estimate counts tiles over the area's bounding box, so circles and polygons come out a little high. It assumes 50 KiB per tile; real sizes depend on the style and area, so pass `bytesPerTile` from your own downloads (`sizeBytes` divided by that area's `tileCount`) for better numbers. Call it once per detail level to show Low, Medium and High.
 - **Free storage:** `getAvailableStorage()` resolves with `{ availableBytes, totalBytes, availableGB }`. iOS reports the space available for important downloads, which includes space the system can free.
 - **Cancel:** `cancelOfflineDownload()` stops the current download without closing the map and resolves with `{ cancelled }` (false when nothing was downloading). The download's own promise rejects with `'MAPBOX_DOWNLOAD_CANCELLED'`, which `isCancellationError` recognizes. Tiles already fetched stay in Mapbox's storage under that `regionId`; download it again to finish it, or delete it.
-- **Stored regions:** `getOfflineRegionIds()` resolves with `{ regionIds: [...], regions: [{ regionId, sizeBytes, complete, isolated }] }`. `complete: false` marks a partial download. `isolated: false` identifies regions downloaded by older versions into the shared store; download those again before opening them with `initializeOffline`.
-- **Showing a stored region:** use `initializeOffline({ regionId })` to open a newly isolated region. `showOfflineRegion({ regionId })` can inspect a legacy shared-store region, or the region already active in an offline map; it cannot switch an existing MapView to another region's store.
+- **Stored regions** ? `getOfflineRegionIds()` returns region IDs and details including resource completeness, `markedComplete` and recorded `styleUrls`. The legacy `isolated` flag does not imply private storage. Use `getOfflineRegionStatus({regionId})` after configuring three styles.
+- Use `initializeOffline({regionId})` to open the saved map and centre the camera.
 - **Progress:** `onOfflineDownloadProgress` events also include `completedBytes` and `completedMB` during the `style` and `tiles` phases, alongside `completed`, `required` and `percent`.
 - **Opening a downloaded map:** `initializeOffline({ regionId: 'trail-42' })` opens that region from the device. It reads the saved geometry and style, centres on the region and fits it to the view. It rejects if the region is missing or was downloaded into the legacy shared store. `latitude`, `longitude` and `zoom` are optional initial-camera overrides. Add boundaries, paths and layer settings after initialization, as with `initialize`.
 - Style URLs and underlying SDK error details are no longer included in plugin diagnostic logs.
@@ -329,6 +333,12 @@ Every failure reaches the app as one error code string, never as message text. T
 - `loadPath(pathData, options)`
 - `clearPaths()`
 - `setPathVisibility(options)`
+- `configureOfflineStyles({styles, defaultStyleUrl})`
+- `getSelectedAreaBounds({x, y, width, height})`
+- `getMarkersInArea({markers, polygon})`
+- `downloadOfflineMarkerImages({regionId, markers, wifiOnly})`
+- `setMarkerGroupVisibility({groupId, visible})`
+- `getOfflineRegionStatus({regionId})`
 - `downloadOfflineRegion(options)`
 - `downloadOfflineRegionForRect(options)`
 - `estimateOfflineRegionSize(options)`
@@ -495,7 +505,7 @@ callbacks, which can supersede an in-flight request.
 
 ## Initialize An Offline Map
 
-Use `initializeOffline` instead of `initialize` to open **only** a region already downloaded on this device. It does not load the online street map first, and nothing is shown if the region is missing.
+Use `initializeOffline` to open the selected region with networking disabled. The camera starts on that region and may pan to other downloaded coverage.
 
 ```javascript
 var dpr = window.devicePixelRatio || 1;
@@ -522,9 +532,9 @@ Promise.resolve(window.__mapboxScreenClose)
 - Takes the same layout options as `initialize` (`inline`, `x`, `y`, `width`, `height`, `minZoom`, `maxZoom`, `autoTouchRouting`), plus `regionId` (required). It is always rendered behind the WebView. `latitude`, `longitude` and `zoom` are optional overrides, as for `showOfflineRegion`.
 - On Android, call `resizeMap({ x, y, width, height })` to resize or reposition the offline map while it is open.
 - The map opens with the saved style, centred on the region and fitted to the screen. It can pan across world-wide geographic bounds; the downloaded zoom range remains enforced.
-- Each new download uses its own TileStore, style pack and map cache. While this map is open, networking is disabled, so other downloaded regions and previously cached map tiles are not used; areas outside this region's offline coverage remain blank. Tile-based offline data can include limited spillover at tile edges. `close()` and `initialize()` restore normal networking. Offline downloads fail while the offline map is open: close it first.
+- New downloads use shared offline storage and separate map data from online browsing. Networking is disabled when opening an offline map. Other downloaded regions can be visible. In configured three-style mode, a native mask hides map content outside saved polygons. Marker records passed to the download are filtered and restored automatically. Older maps without a polygon snapshot require a new download in this mode. Close the offline map before downloading.
 - Rejects with `Offline region '<id>' is not downloaded on this device.` when the region is missing, without showing a map.
-- Regions downloaded before per-region storage was added must be downloaded again to be isolated. The old shared-store copies remain listed with `isolated: false` until deleted.
+- Existing per-region downloads keep their original read path. Re-download them with three styles to join shared coverage. Unmarked legacy regions require downloading again.
 - `MAPBOX_ACCESS_TOKEN` must still be configured.
 - Do not call `initialize` or `showOfflineRegion` afterwards. Add boundaries, paths and markers after it resolves, as with `initialize`.
 

@@ -437,6 +437,21 @@ public class MapboxPluginEntry extends CordovaPlugin {
             case "moveToCurrentLocation":
                 moveToCurrentLocation(options, callbackContext);
                 return true;
+            case "hideOfflineMarkers": {
+                JSONArray ids = options.optJSONArray("ids");
+                if (ids == null || ids.length() > MAX_MARKERS) {
+                    callbackContext.error("MAPBOX_INVALID_MARKERS"); return true;
+                }
+                for (int i = 0; i < ids.length(); ++i) removeMarkerInternal(ids.optString(i));
+                callbackContext.success();
+                return true;
+            }
+            case "offlineStyleReady":
+                offlineStyleReady(options, callbackContext);
+                return true;
+            case "offlineMarkerThumbnail":
+                offlineMarkerThumbnail(options, callbackContext);
+                return true;
             case "downloadOfflineRegion":
                 downloadOfflineRegion(options, callbackContext);
                 return true;
@@ -841,8 +856,17 @@ if (gestures != null) {
         return legacyOfflineTileStore();
     }
 
+    private boolean sharedRegion(String id) throws IOException {
+        return new File(offlineRegionDirectory(id, false), OFFLINE_REGION_COMPLETE_MARKER).length() > 0;
+    }
+
     private String offlineRegionDataPath(String regionId) throws IOException {
-        File dataPath = new File(offlineRegionDirectory(regionId, true), "map-data");
+        File dataPath = sharedRegion(regionId) ? new File(offlineRegionRoot(true), "shared-data")
+            : new File(offlineRegionDirectory(regionId, true), "map-data");
+        return ensureDataPath(dataPath);
+    }
+
+    private String ensureDataPath(File dataPath) throws IOException {
         if (!dataPath.isDirectory() && !dataPath.mkdirs()) {
             throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
         }
@@ -860,8 +884,14 @@ if (gestures != null) {
     private void setOfflineRegionComplete(String regionId, boolean complete) throws IOException {
         File marker = new File(offlineRegionDirectory(regionId, true), OFFLINE_REGION_COMPLETE_MARKER);
         if (complete) {
-            if (!marker.exists() && !marker.createNewFile()) {
-                throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
+            android.util.AtomicFile file = new android.util.AtomicFile(marker);
+            java.io.FileOutputStream stream = file.startWrite();
+            try {
+                stream.write(new JSONArray(downloadStyles).toString().getBytes(StandardCharsets.UTF_8));
+                file.finishWrite(stream);
+            } catch (IOException e) {
+                file.failWrite(stream);
+                throw e;
             }
         } else if (marker.exists() && !marker.delete()) {
             throw new IOException("MAPBOX_OFFLINE_STORAGE_UNAVAILABLE");
@@ -969,6 +999,48 @@ if (gestures != null) {
         });
     }
 
+    private Cancelable coverageSubscription;
+
+    private void installOfflineCoverage(MapView target, JSONArray polygons) throws JSONException {
+        if (polygons == null) return; // Legacy single-style session.
+        if (polygons.length() == 0 || polygons.length() > MAX_OFFLINE_REGIONS)
+            throw new IllegalArgumentException("MAPBOX_INVALID_OFFLINE_AREA");
+        List<Polygon> coverage = new ArrayList<>();
+        for (int i = 0; i < polygons.length(); i++) {
+            coverage.add(offlineAreaPolygon(new JSONObject().put("polygon", polygons.getJSONObject(i))));
+        }
+        View mask = new View(target.getContext()) {
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                int checkpoint = canvas.save();
+                // Subtract each polygon separately. Overlapping downloads stay transparent.
+                for (Polygon polygon : coverage) {
+                    android.graphics.Path path = new android.graphics.Path();
+                    path.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+                    boolean valid = true;
+                    for (List<Point> ring : polygon.coordinates()) {
+                        boolean first = true;
+                        for (Point coordinate : ring) {
+                            ScreenCoordinate pixel = target.getMapboxMap().pixelForCoordinate(coordinate);
+                            float x = (float) pixel.getX(), y = (float) pixel.getY();
+                            if (!Float.isFinite(x) || !Float.isFinite(y)) { valid = false; break; }
+                            if (first) path.moveTo(x, y); else path.lineTo(x, y);
+                            first = false;
+                        }
+                        path.close();
+                    }
+                    if (valid) canvas.clipPath(path, android.graphics.Region.Op.DIFFERENCE);
+                }
+                canvas.drawColor(Color.WHITE);
+                canvas.restoreToCount(checkpoint);
+            }
+        };
+        mask.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        // Keep the Mapbox ornaments above the mask and gestures on the map.
+        target.addView(mask, Math.min(1, target.getChildCount()), new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        coverageSubscription = target.getMapboxMap().subscribeCameraChanged(event -> mask.postInvalidateOnAnimation());
+    }
+
     private void openOfflineMapView(String regionId, JSONObject options, Double minZoom,
                                     Double maxZoom, String token, TileStore regionStore,
                                     CallbackContext callback) {
@@ -989,7 +1061,8 @@ if (gestures != null) {
             rootView.setBackgroundColor(Color.TRANSPARENT);
             rootView.setLayoutParams(layoutParamsFromOptions(options));
 
-            // A per-region cache prevents tiles previously viewed elsewhere from leaking in.
+            // Keep offline rendering separate from the browsing cache, including during creation.
+            OfflineSwitch.getInstance().setMapboxStackConnected(false);
             TileStore previousTileStore = MapboxMapsOptions.getTileStore();
             String previousDataPath = MapboxMapsOptions.getDataPath();
             try {
@@ -1041,6 +1114,7 @@ if (gestures != null) {
                 Gravity.CENTER
             ));
 
+            installOfflineCoverage(mapView, options.optJSONArray("offlineCoverage"));
             rootView.addView(mapView);
             mapView.onStart();
             installMapClickListener();
@@ -1108,9 +1182,6 @@ gestures.addOnMoveListener(moveGestureListener);
             }
 
             addBehindWebView(rootView);
-
-            // Only downloaded data from now on; closeInternal() reconnects.
-            OfflineSwitch.getInstance().setMapboxStackConnected(false);
 
             showDownloadedRegion(regionId, options, callback);
         } catch (Throwable e) {
@@ -2208,7 +2279,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 );
 
                 startOfflineDownload(
-                    regionId,
+                    options.optJSONArray("styleUrls"), regionId,
                     latitude,
                     longitude,
                     radiusKm,
@@ -2256,7 +2327,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 );
 
                 startOfflineDownload(
-                    regionId,
+                    options.optJSONArray("styleUrls"), regionId,
                     center.latitude(),
                     center.longitude(),
                     0.0,
@@ -2273,7 +2344,10 @@ gestures.addOnMoveListener(moveGestureListener);
         });
     }
 
+    private List<String> downloadStyles = new ArrayList<>();
+
     private void startOfflineDownload(
+        JSONArray styles,
         String regionId,
         double latitude,
         double longitude,
@@ -2305,6 +2379,19 @@ gestures.addOnMoveListener(moveGestureListener);
         if (!MapboxSecurity.offlineBounds(south, west, north, east, maxZoom)) {
             callback.error("MAPBOX_REGION_TOO_LARGE"); return;
         }
+        List<String> requested = new ArrayList<>();
+        requested.add(styleUrl);
+        if (styles != null) {
+            for (int i = 0; i < styles.length(); i++) {
+                String url = styles.optString(i, "");
+                if (!styleAllowed(url)) { callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED"); return; }
+                if (!requested.contains(url)) requested.add(url);
+            }
+            if (requested.size() != 3 || styles.length() != 3 || !styleUrl.equals(styles.optString(0))) {
+                callback.error("MAPBOX_INVALID_OFFLINE_STYLES"); return;
+            }
+        }
+        downloadStyles = requested;
         final long downloadGeneration = sessionGeneration;
         // A cancelled download's late Mapbox callbacks are ignored by token.
         final long downloadToken = ++offlineDownloadToken;
@@ -2360,7 +2447,7 @@ gestures.addOnMoveListener(moveGestureListener);
         try {
             setOfflineRegionComplete(regionId, false);
             activeOfflineTileStore = offlineRegionTileStore(regionId);
-            regionDataPath = offlineRegionDataPath(regionId);
+            regionDataPath = ensureDataPath(new File(offlineRegionRoot(true), "shared-data"));
             TileStore previousTileStore = MapboxMapsOptions.getTileStore();
             String previousDataPath = MapboxMapsOptions.getDataPath();
             try {
@@ -2384,8 +2471,32 @@ gestures.addOnMoveListener(moveGestureListener);
             .acceptExpired(false)
             .build();
 
+        // Only skip packs whose resources and expiry are known to be valid.
+        OfflineManager manager = activeOfflineManager;
+        manager.getAllStylePacks(result -> runForDownload(downloadGeneration, downloadToken, () -> {
+            List<String> missing = new ArrayList<>(downloadStyles);
+            if (result.isValue()) {
+                for (com.mapbox.maps.StylePack pack : result.getValue()) {
+                    if (pack.getRequiredResourceCount() > 0
+                        && pack.getCompletedResourceCount() >= pack.getRequiredResourceCount()
+                        && pack.getExpires() != null && pack.getExpires().after(new java.util.Date())) {
+                        missing.remove(pack.getStyleURI());
+                    }
+                }
+            }
+            loadNextStyle(missing, 0, stylePackOptions, downloadGeneration, downloadToken, callback, () -> {
+                sendOfflineProgress("tiles-start", 0, 100);
+                downloadOfflineTiles(manager, downloadGeneration, downloadToken, regionId,
+                    latitude, longitude, clampedRadiusKm, clampedMinZoom, clampedMaxZoom, styleUrl, geometry, wifiOnly, callback);
+            });
+        }));
+    }
+
+    private void loadNextStyle(List<String> missing, int index, StylePackLoadOptions stylePackOptions, long downloadGeneration,
+                               long downloadToken, CallbackContext callback, Runnable ready) {
+        if (index == missing.size()) { ready.run(); return; }
         activeStylePackDownload = activeOfflineManager.loadStylePack(
-            styleUrl,
+            missing.get(index),
             stylePackOptions,
             progress -> runForDownload(downloadGeneration, downloadToken, () -> sendOfflineProgress("style", progress.getCompletedResourceCount(), progress.getRequiredResourceCount(), progress.getCompletedResourceSize())),
             expectedStylePack -> runForDownload(downloadGeneration, downloadToken, () -> expectedStylePack.fold(
@@ -2397,22 +2508,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 },
                 stylePack -> {
                     if (downloadGeneration != sessionGeneration) return null;
-                    sendOfflineProgress("tiles-start", 0, 100);
-                    downloadOfflineTiles(
-                        activeOfflineManager,
-                        downloadGeneration,
-                        downloadToken,
-                        regionId,
-                        latitude,
-                        longitude,
-                        clampedRadiusKm,
-                        clampedMinZoom,
-                        clampedMaxZoom,
-                        styleUrl,
-                        geometry,
-                        wifiOnly,
-                        callback
-                    );
+                    loadNextStyle(missing, index + 1, stylePackOptions, downloadGeneration, downloadToken, callback, ready);
                     return null;
                 }
             ))
@@ -2437,19 +2533,22 @@ gestures.addOnMoveListener(moveGestureListener);
         runForSession(() -> {
             try {
                 if (downloadGeneration != sessionGeneration || downloadToken != offlineDownloadToken) return;
-                TilesetDescriptorOptions descriptorOptions = new TilesetDescriptorOptions.Builder()
-                    .styleURI(styleUrl)
-                    .pixelRatio(cordova.getActivity().getResources().getDisplayMetrics().density)
-                    .minZoom(toZoomByte(minZoom))
-                    .maxZoom(toZoomByte(maxZoom))
-                    .build();
+                List<TilesetDescriptor> descriptors = new ArrayList<>();
+                for (String url : downloadStyles) {
+                    TilesetDescriptorOptions descriptorOptions = new TilesetDescriptorOptions.Builder()
+                        .styleURI(url)
+                        .pixelRatio(cordova.getActivity().getResources().getDisplayMetrics().density)
+                        .minZoom(toZoomByte(minZoom))
+                        .maxZoom(toZoomByte(maxZoom))
+                        .build();
 
-                TilesetDescriptor descriptor = offlineManager.createTilesetDescriptor(descriptorOptions);
+                    descriptors.add(offlineManager.createTilesetDescriptor(descriptorOptions));
+                }
 
                 final Polygon area = geometry == null ? createCirclePolygon(longitude, latitude, radiusKm) : geometry;
                 TileRegionLoadOptions tileRegionOptions = new TileRegionLoadOptions.Builder()
                     .geometry(area)
-                    .descriptors(Collections.singletonList(descriptor))
+                    .descriptors(descriptors)
                     // Style and zooms are saved so showOfflineRegion can reopen the region by id.
                     .metadata(regionMetadataValue(regionId, styleUrl, toZoomByte(minZoom), toZoomByte(maxZoom)))
                     .acceptExpired(false)
@@ -2710,6 +2809,13 @@ gestures.addOnMoveListener(moveGestureListener);
 
                 JSONObject result = new JSONObject();
                 result.put("tileCount", tileCount);
+                if (forRect) {
+                    double[] rect = offlineRect(options);
+                    Point center = mapView.getMapboxMap().coordinateForPixel(new ScreenCoordinate(
+                        rect[0] + rect[2] / 2, rect[1] + rect[3] / 2));
+                    result.put("center", new JSONObject().put("latitude", center.latitude()).put("longitude", center.longitude()));
+                    result.put("polygon", new JSONObject(area.toJson()));
+                }
                 result.put("bytesPerTile", bytesPerTile);
                 result.put("estimatedBytes", estimatedBytes);
                 result.put("estimatedMB", Math.round(estimatedBytes / 1048576.0 * 10.0) / 10.0);
@@ -2746,6 +2852,7 @@ gestures.addOnMoveListener(moveGestureListener);
 
     private void cancelOfflineDownload(CallbackContext callback) {
         runForSession(() -> {
+            offlineIcons.cancelAll();
             boolean wasDownloading = isOfflineDownloading;
             if (wasDownloading) {
                 offlineDownloadToken++;
@@ -2783,6 +2890,11 @@ gestures.addOnMoveListener(moveGestureListener);
                         detail.put("regionId", region.getId());
                         detail.put("sizeBytes", region.getCompletedResourceSize());
                         detail.put("isolated", entry.isolated);
+                        detail.put("markedComplete", isOfflineRegionMarkedComplete(region.getId()));
+                        if (sharedRegion(region.getId())) {
+                            File manifest = new File(offlineRegionDirectory(region.getId(), false), OFFLINE_REGION_COMPLETE_MARKER);
+                            detail.put("styleUrls", new JSONArray(new String(new android.util.AtomicFile(manifest).readFully(), StandardCharsets.UTF_8)));
+                        }
                         // false for a download that stopped part-way.
                         detail.put("complete", region.getRequiredResourceCount() > 0
                             && region.getCompletedResourceCount() >= region.getRequiredResourceCount());
@@ -3112,10 +3224,12 @@ gestures.addOnMoveListener(moveGestureListener);
                 TileStore sharedStore = legacyOfflineTileStore();
                 File regionDirectory = offlineRegionDirectory(regionId, false);
                 boolean hasRegionDirectory = regionDirectory.isDirectory();
+                if (isOfflineDownloading) { callback.error("MAPBOX_DOWNLOAD_IN_PROGRESS"); return; }
+                boolean shared = sharedRegion(regionId);
                 sharedStore.removeTileRegion(regionId);
                 setOfflineRegionComplete(regionId, false);
 
-                if (deleteStylePack) {
+                if (deleteStylePack && !shared) {
                     TileStore previousTileStore = MapboxMapsOptions.getTileStore();
                     String previousDataPath = MapboxMapsOptions.getDataPath();
                     OfflineManager offlineManager;
@@ -4261,7 +4375,60 @@ private boolean addMarkerInternal(
     }
 
     // Markers show a plain pin until their image arrives; one download serves every marker using it.
+    private void offlineStyleReady(JSONObject options, CallbackContext callback) {
+        runForSession(() -> {
+            String url = options.optString("url", "");
+            if (!styleAllowed(url)) { callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED"); return; }
+            TileStore previous = MapboxMapsOptions.getTileStore();
+            String path = MapboxMapsOptions.getDataPath();
+            try {
+                MapboxMapsOptions.setTileStore(legacyOfflineTileStore());
+                MapboxMapsOptions.setDataPath(ensureDataPath(new File(offlineRegionRoot(true), "shared-data")));
+                OfflineManager manager = new OfflineManager();
+                manager.getStylePack(url, result -> {
+                    boolean ready = result.isValue() && result.getValue().getRequiredResourceCount() > 0
+                        && result.getValue().getCompletedResourceCount() >= result.getValue().getRequiredResourceCount();
+                    callback.success(ready ? 1 : 0);
+                });
+            } catch (Exception error) {
+                callback.error("MAPBOX_OFFLINE_STORAGE_FAILED");
+            } finally {
+                MapboxMapsOptions.setTileStore(previous);
+                MapboxMapsOptions.setDataPath(path);
+            }
+        });
+    }
+
+    private final MarkerIcons offlineIcons = new MarkerIcons();
+
+    private void offlineMarkerThumbnail(JSONObject options, CallbackContext callback) {
+        String url = options.optString("url", "");
+        String hosts = allowedMarkerImageHosts();
+        if (!url.startsWith("https://") || !MapboxSecurity.markerImageAllowed(url, hosts)) {
+            callback.error(MARKER_IMAGE_NOT_ALLOWED); return;
+        }
+        if (options.optBoolean("wifiOnly", false)) {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                cordova.getActivity().getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null || cm.isActiveNetworkMetered()) {
+                callback.error("MAPBOX_METERED_NETWORK"); return;
+            }
+        }
+        offlineIcons.load(url, hosts, image -> {
+            if (image == null) { callback.error("MAPBOX_MARKER_IMAGE_FAILED"); return; }
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (!image.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                callback.error("MAPBOX_MARKER_IMAGE_FAILED"); return;
+            }
+            if (out.size() > MapboxSecurity.MAX_MARKER_IMAGE_BYTES) {
+                callback.error("MAPBOX_MARKER_IMAGE_FAILED"); return;
+            }
+            callback.success(android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP));
+        });
+    }
+
     private void requestMarkerImage(String id, String imageUrl) {
+        if (activeOfflineRegionId != null && !imageUrl.startsWith("data:")) return;
         List<String> waiting = pendingMarkerImages.get(imageUrl);
         if (waiting != null) {
             waiting.add(id);
@@ -5951,8 +6118,13 @@ private boolean addMarkerInternal(
             cleanupStep(() -> compassCameraSubscription.cancel());
             compassCameraSubscription = null;
         }
+        if (coverageSubscription != null) {
+            cleanupStep(() -> coverageSubscription.cancel());
+            coverageSubscription = null;
+        }
         cleanupStep(this::cancelCurrentDownload);
         cleanupStep(markerIcons::cancelAll);
+        cleanupStep(offlineIcons::cancelAll);
         cleanupStep(() -> stopSharedLocationUpdates("MAPBOX_OPERATION_CANCELLED"));
         recenterAnimationGeneration++;
         isCameraFollowingUser = true;
