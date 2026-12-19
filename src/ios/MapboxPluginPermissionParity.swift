@@ -55,13 +55,22 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
         }
     }
 
+    override func pluginInitialize() {
+        super.pluginInitialize()
+        NotificationCenter.default.addObserver(self, selector: #selector(locationAppResumed(_:)),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func locationAppResumed(_ notification: Notification) {
+        if availabilityCallback != nil { publishLocationAvailability() }
+    }
+
     private func publishLocationAvailability() {
         guard mapView != nil else { return }
         let status = permissionLocationManager.authorizationStatus
         let available = (status == .authorizedAlways || status == .authorizedWhenInUse)
             && CLLocationManager.locationServicesEnabled()
         guard available != lastAvailability else { return }
-        _ = updateLocationZoomBounds(available: available)
         lastAvailability = available
         guard let id = availabilityCallback else { return }
         sendKeepCallback(id, payload: ["available": available])
@@ -156,6 +165,15 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
             let status = self.permissionLocationManager.authorizationStatus
 
             if status == .authorizedWhenInUse || status == .authorizedAlways {
+                if case .moveToCurrentLocation(let command) = action,
+                   !CLLocationManager.locationServicesEnabled() {
+                    let options = command.argument(at: 0) as? [String: Any]
+                    if options?["automatic"] as? Bool != true {
+                        self.offerLocationSettings(servicesEnabled: false)
+                    }
+                    self.fail(action, message: "MAPBOX_LOCATION_DISABLED")
+                    return
+                }
                 self.resume(action)
                 return
             }

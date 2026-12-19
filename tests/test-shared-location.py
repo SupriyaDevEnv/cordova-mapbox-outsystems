@@ -42,7 +42,39 @@ class Handler {
     void removeCallbacks(Runnable r) { work.remove(r); }
     void fire() { for (Runnable r : new ArrayList<>(work)) { work.remove(r); r.run(); } }
 }
-class Main {
+class Base {
+    public void onResume(boolean multitasking) {}
+    public void onPause(boolean multitasking) {}
+}
+class JSONException extends Exception {}
+class JSONObject {
+    boolean available;
+    void put(String name, boolean value) throws JSONException { available = value; }
+}
+class View {
+    boolean running = true;
+    void onStart() { running = true; }
+    void onStop() { running = false; }
+}
+class Main extends Base {
+    View mapView = new View();
+    Boolean lastAvailability;
+    Object availabilityCallback = new Object(), fusedLocationCallback;
+    boolean mapPaused, isUserTrackingEnabled, recenterTimedOut, locationSubscriptionReady;
+    int stops;
+    List<Boolean> events = new ArrayList<>();
+    void startCameraFollow() {}
+    void stopCameraFollow() {}
+    void sendKeepCallback(Object callback, JSONObject state) {
+        if (state.available) check(mapView.running);
+        events.add(state.available);
+    }
+    void stopSharedLocationUpdates(String reason) {
+        stops++;
+        fusedLocationCallback = null;
+        recenterTimedOut = locationSubscriptionReady = false;
+        latestRecenterLocation = null;
+    }
     long sessionGeneration;
     static final long LOCATION_WAIT_MS = 15000;
     Handler locationWaitHandler = new Handler();
@@ -68,6 +100,39 @@ class Main {
     /*METHODS*/
     static void check(boolean value) { if (!value) throw new AssertionError(); }
     public static void main(String[] args) {
+        Main settings = new Main();
+        View original = settings.mapView;
+        settings.publishLocationAvailability();
+        settings.fusedLocationCallback = new Object();
+        settings.onPause(false);
+        settings.serviceProblem = "MAPBOX_LOCATION_DISABLED";
+        settings.publishLocationAvailability();
+        check(settings.stops == 1);
+        settings.serviceProblem = null;
+        settings.publishLocationAvailability();
+        check(settings.events.equals(Arrays.asList(true, false)));
+        settings.onResume(false);
+        settings.publishLocationAvailability();
+        check(settings.events.equals(Arrays.asList(true, false, true)));
+        settings.serviceProblem = "MAPBOX_LOCATION_PERMISSION_DENIED";
+        settings.publishLocationAvailability();
+        settings.onPause(false);
+        settings.onResume(false);
+        settings.serviceProblem = null;
+        settings.locationWaitHandler.fire();
+        check(settings.events.equals(Arrays.asList(true, false, true, false, true)));
+        check(settings.mapView == original);
+        settings.locationSubscriptionReady = true;
+        CallbackContext stalled = new CallbackContext();
+        settings.startMoveToCurrentLocation(stalled);
+        settings.locationWaitHandler.fire();
+        check(settings.recenterTimedOut && stalled.errors == 1);
+        CallbackContext retry = new CallbackContext();
+        settings.startMoveToCurrentLocation(retry);
+        check(settings.stops == 2 && !settings.recenterTimedOut);
+        settings.fix();
+        check(retry.successes == 1);
+        System.out.println("Settings resume, delayed availability and stalled subscription retry passed");
         Main p = new Main(); CallbackContext a = new CallbackContext();
         p.startMoveToCurrentLocation(a); p.subscriber.ready();
         check(a.successes == 0 && a.errors == 0);
@@ -112,6 +177,9 @@ class Main {
     }
 }
 '''.replace('/*METHODS*/', '\n'.join(method(s) for s in (
+    '    public void onResume(',
+    '    public void onPause(',
+    '    protected void publishLocationAvailability(',
     '    private void startMoveToCurrentLocation(',
     '    private void unregisterMoveToCurrentLocation(',
     '    private void cancelMoveToCurrentLocation(')))

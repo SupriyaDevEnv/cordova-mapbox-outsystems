@@ -16,7 +16,7 @@ It supports inline maps, behind-WebView maps, markers, current-location movement
 
 For browsing without a startup permission dialog, set `requestLocationOnInit: false` in the online initialization options. Supply a map center independent of GPS, such as a selected site. Wait for initialization before adding markers and defer location actions until the user requests them. The option defaults to true.
 
-Online maps honor the requested zoom even without permission or device location services. If zoom is omitted, it defaults to 5 without location and 12 with location. While location is unavailable, the camera clamps zoom to the supplied `minZoom` and `maxZoom`. These limits lift when location becomes available and return if location is disabled. Downloaded regions keep their own limits.
+Online maps start at `minZoom` when permission or location services are unavailable and a minimum is configured. Otherwise the requested zoom applies, defaulting to 5 without location and 12 with location. Both bounds stay active when availability changes. For example, with zoom 18 and bounds 3–19, the map starts at 3 without location and recenters at 18 after a fix. Turning location off later preserves the current camera. Downloaded regions keep their own limits.
 
 `initialize()`, `setMapStyle()` and `showOfflineRegion()` resolve only when the requested native style has loaded on Android and iOS. A fatal style-load error or a 30-second timeout rejects the operation. The timeout never signals readiness. Close cancels the pending action; late callbacks cannot complete a newer map session. Concurrent style requests are rejected: await the current request before replacing the style.
 
@@ -38,7 +38,7 @@ In the map screen's **OnDestroy** client action, add a JavaScript node with this
 
 ```javascript
 delete window.__mapboxInitPromise;
-delete window.mainMapLastGps;
+window.mainMapReady = false;
 var plugin = window.MapboxPlugin;
 if (plugin && typeof plugin.close === "function") {
     window.__mapboxScreenClose = plugin.close().catch(function (error) {
@@ -444,6 +444,7 @@ Use an asynchronous JavaScript element. Supply a site or region center that is a
     });
   }
   if (window.__mapboxInitPromise) return finish(window.__mapboxInitPromise);
+  window.mainMapReady = false;
   var task = Promise.resolve(window.__mapboxScreenClose).then(function () {
     if (window.__mapboxInitPromise !== task) throw new Error("MAPBOX_OPERATION_CANCELLED");
     var p = $parameters;
@@ -468,7 +469,7 @@ Use an asynchronous JavaScript element. Supply a site or region center that is a
     if (typeof p.Style === "string" && p.Style.trim()) options.styleUrl = p.Style.trim();
     var min = p.UseMinZoom ? number(p.MinZoom, 0, 25.5) : undefined;
     var max = p.UseMaxZoom ? number(p.MaxZoom, 0, 25.5) : undefined;
-    if (center && !(min > max)) {
+    if (!(min > max)) {
       if (min !== undefined) options.minZoom = min;
       if (max !== undefined) options.maxZoom = max;
     }
@@ -485,6 +486,7 @@ Use an asynchronous JavaScript element. Supply a site or region center that is a
   }).then(function () {
     if (window.__mapboxInitPromise !== task) throw new Error("MAPBOX_OPERATION_CANCELLED");
     delete window.__mapboxInitPromise;
+    window.mainMapReady = true;
     window.dispatchEvent(new Event("MainMapLoaded"));
   }, function (e) {
     if (window.__mapboxInitPromise === task) {
@@ -509,8 +511,8 @@ window.MapboxPlugin.initialize({
   latitude: 12.97,
   longitude: 77.59,
   zoom: 18,
-  minZoom: 18,
-  maxZoom: 22,
+  minZoom: 3,
+  maxZoom: 19,
   inline: true
 });
 ```
@@ -534,7 +536,7 @@ Map viewport, resize, touch-region, and offline-selection rectangles use WebView
 
 `trackCamera` accepts either a boolean or the strings `"true"`/`"false"` on both platforms. Marker IDs may be strings or JSON numbers and are returned as strings. `setPathVisibility` is idempotent when no path has been loaded. Showing paths again redraws earlier recorded segments and any loaded path, not only the live segment. `clearPaths()` also resets the segment boundaries that `stopPathTracking()` returns.
 
-Registering `onLocationAccuracyChanged` requests location permission when needed and starts an independent accuracy monitor on both platforms. The monitor stops when the map plugin closes; user tracking and path tracking may be enabled or disabled independently.
+Register `onLocationAccuracyChanged` after map initialization. It waits for access and device location services, then starts or restores the accuracy stream. Initialization owns the permission prompt. The callback receives `{ accuracy: -1, gpsStatus: "unavailable" }` when access is missing. The function returns a JavaScript unsubscribe function. Closing the map stops the native stream.
 
 Each `onLocationAccuracyChanged` event has these fields (at most two per second; a `gpsStatus` change is sent at once):
 
@@ -657,65 +659,69 @@ window.MapboxPlugin.flyTo({
 
 ### Screen action after InitializeMap
 
-Use a separate synchronous JavaScript element once per map. This starts automatic recentering and forwards accuracy to the GPS block when present. Keep the percentage calculation in the block. The screen retains only accuracy and status for a block that mounts later.
+Run this synchronous JavaScript element once after InitializeMap succeeds. It keeps the camera in place while access is unavailable and recenters on the first usable fix when access returns. The GPS block registers independently. Keep the map open when navigating to device Settings.
 
 ```javascript
-(function () {
-  function forward(data) {
-    var reading = data ? { accuracy: data.accuracy, gpsStatus: data.gpsStatus } : null;
-    window.mainMapLastGps = reading;
-    if (window.mainMapGpsListener) window.mainMapGpsListener(reading);
-  }
-  forward(null);
-  window.MapboxPlugin.autoCenterWhenAvailable({
-    zoom: 18,
-    preserveCameraWhenUnavailable: true,
-    onAccuracyChanged: forward
-  }, function (code) {
-    forward(null);
-    console.warn("Mapbox automatic centering", code);
-  });
-})();
+window.MapboxPlugin.autoCenterWhenAvailable({
+  zoom: 18,
+  preserveCameraWhenUnavailable: true
+}, function (code) {
+  console.warn("Automatic recenter failed", code);
+});
 ```
 
 ### GPS block OnReady
 
-Use a synchronous JavaScript element. The block can load before or after the screen action. Use one GPS indicator per screen. Display a dash for accuracy -1. The percentages are application display thresholds.
+Use a synchronous JavaScript element in the GPS block. The screen's InitializeMap example sets `window.mainMapReady` and dispatches `MainMapLoaded`. This lets the block mount before or after the map loads. Use one GPS indicator per screen. Bind the progress bar to the percentage and hide the accuracy label for -1.
 
 ```javascript
-window.mainMapGpsListener = function (data) {
-  if (!data || !Number.isFinite(data.accuracy) || data.accuracy < 0 ||
-      data.gpsStatus === "waiting" || data.gpsStatus === "lost") {
+(function () {
+  if (window.disposeMainMapGps) window.disposeMainMapGps();
+  var stop;
+  function clearProgress() {
     $actions.UpdateGPSAccuracy(-1, 0);
-    return;
   }
-  var meters = Math.round(data.accuracy);
-  var percentage = meters <= 5 ? 100 : meters <= 10 ? 90 :
-    meters <= 20 ? 75 : meters <= 30 ? 60 : meters <= 50 ? 40 :
-    meters <= 100 ? 20 : 0;
-  $actions.UpdateGPSAccuracy(meters, percentage);
-};
-window.mainMapGpsListener(window.mainMapLastGps);
+  function register() {
+    if (stop) stop();
+    clearProgress();
+    stop = window.MapboxPlugin.onLocationAccuracyChanged(function (data) {
+      if (!data || !Number.isFinite(data.accuracy) || data.accuracy < 0 ||
+          ["waiting", "lost", "unavailable"].includes(data.gpsStatus)) {
+        clearProgress();
+        return;
+      }
+      var meters = Math.round(data.accuracy);
+      var percentage = meters <= 5 ? 100 : meters <= 10 ? 90 :
+        meters <= 20 ? 75 : meters <= 30 ? 60 : meters <= 50 ? 40 :
+        meters <= 100 ? 20 : 0;
+      $actions.UpdateGPSAccuracy(meters, percentage);
+    }, function (code) {
+      clearProgress();
+      console.warn("GPS accuracy unavailable", code);
+    });
+  }
+  window.addEventListener("MainMapLoaded", register);
+  window.disposeMainMapGps = function () {
+    window.removeEventListener("MainMapLoaded", register);
+    if (stop) stop();
+    delete window.disposeMainMapGps;
+  };
+  if (window.mainMapReady) register();
+  else clearProgress();
+})();
 ```
 
 ### GPS block OnDestroy
 
 ```javascript
-delete window.mainMapGpsListener;
+if (window.disposeMainMapGps) window.disposeMainMapGps();
 ```
 
-The parent screen owns the map and closes it in [OnDestroy](#outsystems-screen-ondestroy).
+The parent screen owns the map and closes it in [OnDestroy](#outsystems-screen-ondestroy). The block can remount without recreating the map.
 
 ### Automatic recenter behavior
 
-`autoCenterWhenAvailable` registers a listener and lets the action finish immediately. If location is already available, centering starts immediately. Otherwise the listener waits for permission and location services without displaying an error. A location timeout leaves the map usable. The next off-to-on transition triggers another attempt. Continuous camera tracking is left unchanged. Closing or reinitializing the map removes the listener. Register it again for each new map. This feature requires a native rebuild on both platforms.
-
-The screen example passes the optional `onAccuracyChanged(data)` function alongside `zoom` in that same call. It receives the `onLocationAccuracyChanged` payload while location is available and `null` when unavailable. Clear progress for null, negative accuracy, or a waiting or lost fix. The listener registers again when location returns. It replaces a separate accuracy registration, so use only one of the two approaches.
-
-If the stream has no usable reading yet, automatic centering also provides the position result's `accuracy` in meters. This initial result may omit `gpsStatus`. A stream that failed during startup is registered again after a successful move.
-
-When location services or permission are unavailable, `autoCenterWhenAvailable` defaults to zoom 5 while preserving the current center. Set `preserveCameraWhenUnavailable: true` to keep the current zoom as well. When location returns, the next successful recenter uses the configured zoom (18 above).
-
+`autoCenterWhenAvailable` and `onLocationAccuracyChanged` share native availability and accuracy callbacks. An optional `onAccuracyChanged` function in the automatic centering options can coexist with the block. It receives `null` while unavailable. A configured minimum zoom or `preserveCameraWhenUnavailable: true` prevents the fallback to zoom 5. If a location request times out, keep browsing and retry the My Location button. Rebuild the native application after updating the plugin.
 For a manual recenter button, call `moveToCurrentLocation({ zoom: 18 })` directly. Each tap with permission denied or device location switched off offers Settings. Dismiss the dialog before tapping again. Android opens app permissions or device location settings as appropriate. iOS opens app settings and provides directions for device-wide Location Services. An initial permission prompt may appear first. Automatic centering skips the Settings alert. Handle `MAPBOX_LOCATION_PERMISSION_DENIED`, `MAPBOX_LOCATION_DISABLED` and `MAPBOX_LOCATION_SERVICE_UNAVAILABLE` silently in the button action. Returning from Settings uses the registered automatic centering zoom. Tap again for the manual zoom.
 
 ### My Location button

@@ -1,7 +1,8 @@
 var nativeExec = require('cordova/exec');
 var callbacks = new Set();
 var lifecycleGeneration = 0;
-var autoCenterSession = -1;
+var locationSession = null;
+var hasInitialMinZoom = false;
 // Every failure reaches the app as one error code string, such as 'MAPBOX_TOKEN_MISSING'.
 // No message text is ever passed on.
 var CANCELLATION_CODES = {
@@ -43,6 +44,8 @@ function exec(success, error, service, action, args) {
   } catch (e) { record.stream = false; finish(error, errorCode(e)); }
 }
 function cancelCallbacks() {
+  locationSession = null;
+  hasInitialMinZoom = false;
   var old = Array.from(callbacks);
   old.forEach(function (record) {
     if (record.action === 'close') return;
@@ -64,6 +67,52 @@ function observeNativeClose(generation) {
 }
 
 var SERVICE = 'MapboxPlugin';
+
+// Share one native accuracy stream between the GPS block and automatic centering.
+function locationState() {
+  if (!locationSession) locationSession = { revision: 0 };
+  return locationSession;
+}
+
+function startAccuracy(state) {
+  if (!state.available || state.streaming || (!state.block && !state.automatic)) return;
+  var revision = state.revision;
+  state.streaming = true;
+  exec(function (data) {
+    if (state !== locationSession || revision !== state.revision) return;
+    state.hasReading = true;
+    if (state.automatic) state.automatic(data);
+    if (state.block) state.block(data);
+  }, function (code) {
+    if (state !== locationSession || revision !== state.revision) return;
+    state.streaming = false;
+    if (state.automaticError) state.automaticError(code);
+    if (state.blockError) state.blockError(code);
+  }, SERVICE, 'registerLocationAccuracyCallback', []);
+}
+
+function observeLocation(state) {
+  if (state.listening) return;
+  state.listening = true;
+  exec(function (event) {
+    if (state !== locationSession || state.available === event.available) return;
+    state.available = event.available;
+    state.revision++;
+    state.streaming = false;
+    state.hasReading = false;
+    state.automatic = state.automaticError = null;
+    if (state.center) state.center(event);
+    if (state !== locationSession) return;
+    if (state.available) startAccuracy(state);
+    else if (state.block) state.block({ accuracy: -1, gpsStatus: 'unavailable' });
+  }, function (code) {
+    if (state !== locationSession) return;
+    state.listening = false;
+    state.available = undefined;
+    if (state.centerError) state.centerError(code);
+    if (state.blockError) state.blockError(code);
+  }, SERVICE, 'registerLocationAvailabilityCallback', []);
+}
 var touchRegions = null;
 var touchGeneration = 0;
 
@@ -375,6 +424,7 @@ function startMap(action, options) {
   delete options.token;
   stopTouchRegions();
   cancelCallbacks();
+  hasInitialMinZoom = options.minZoom != null;
   var lifecycle = ++lifecycleGeneration;
   var generation = touchGeneration;
   var automatic = typeof window !== 'undefined' && window.cordova &&
@@ -472,12 +522,12 @@ var api = {
   // Call once after initialization. Native observers emit the current state and changes.
   autoCenterWhenAvailable: function (options, onError) {
     var session = lifecycleGeneration;
-    if (autoCenterSession === session) return;
-    autoCenterSession = session;
+    var stream = locationState();
+    if (stream.center) return;
     var moveOptions = Object.assign({}, options);
     var onAccuracy = moveOptions.onAccuracyChanged;
     delete moveOptions.onAccuracyChanged;
-    var preserveCamera = moveOptions.preserveCameraWhenUnavailable === true;
+    var preserveCamera = moveOptions.preserveCameraWhenUnavailable === true || hasInitialMinZoom;
     delete moveOptions.preserveCameraWhenUnavailable;
     moveOptions.automatic = true;
     var available;
@@ -485,7 +535,7 @@ var api = {
     function report(code) {
       if (session === lifecycleGeneration && onError && !isCancellationError(code)) onError(code);
     }
-    exec(function (state) {
+    stream.center = function (state) {
       if (session !== lifecycleGeneration || available === state.available) return;
       available = state.available;
       var current = ++change;
@@ -499,15 +549,17 @@ var api = {
           data.gpsStatus !== 'lost' && data.gpsStatus !== 'waiting';
       }
       function listen() {
-        api.onLocationAccuracyChanged(function (data) {
+        stream.automatic = function (data) {
           if (!active()) return;
           if (usable(data)) receivedAccuracy = true;
           onAccuracy(data);
-        }, function (code) {
+        };
+        stream.automaticError = function (code) {
           if (!active()) return;
           listenerFailed = true;
           if (!/^MAPBOX_LOCATION_/.test(code)) report(code);
-        });
+        };
+        startAccuracy(stream);
       }
       function showOverview() {
         if (preserveCamera) return;
@@ -526,20 +578,27 @@ var api = {
           return api.moveToCurrentLocation(moveOptions);
         }
       }).then(function (fix) {
-        if (!active() || typeof onAccuracy !== 'function') return;
+        if (!active()) return;
+        if (stream.block && !stream.hasReading && usable(fix)) stream.block(fix);
+        if (stream.block && !stream.streaming) startAccuracy(stream);
+        if (typeof onAccuracy !== 'function') return;
         // The first fix can arrive before the accuracy stream is ready after GPS resumes.
         if (!receivedAccuracy && usable(fix)) onAccuracy(fix);
         if (listenerFailed) listen();
       }).catch(function (code) {
         if (!active() || isCancellationError(code)) return;
+        if (!stream.streaming) startAccuracy(stream);
         if (/^MAPBOX_LOCATION_/.test(code)) {
           if (!receivedAccuracy) showOverview();
         } else report(code);
       });
-    }, function (code) {
-      if (session === lifecycleGeneration) autoCenterSession = -1;
+    };
+    stream.centerError = function (code) {
+      stream.center = null;
       report(code);
-    }, SERVICE, 'registerLocationAvailabilityCallback', []);
+    };
+    if (stream.available !== undefined) stream.center(stream);
+    observeLocation(stream);
   },
 
   enableUserLocation: function () {
@@ -641,15 +700,16 @@ var api = {
   },
 
   onLocationAccuracyChanged: function (callback, errorCallback) {
-    exec(
-      callback,
-      errorCallback || function () {},
-      SERVICE,
-      'registerLocationAccuracyCallback',
-      []
-    );
+    var state = locationState();
+    state.block = callback;
+    state.blockError = errorCallback;
+    if (state.available === false) callback({ accuracy: -1, gpsStatus: 'unavailable' });
+    else startAccuracy(state);
+    observeLocation(state);
+    return function () {
+      if (state.block === callback) state.block = state.blockError = null;
+    };
   },
-
   onCompassChanged: function (callback, errorCallback) {
     exec(
       callback,

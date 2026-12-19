@@ -222,6 +222,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
     private Runnable recenterTimeout;
     private Runnable subscriptionTimeout;
     private boolean locationSubscriptionReady;
+    private boolean recenterTimedOut;
     private long trackingRequestGeneration;
     private interface LocationStartCallback {
         void ready();
@@ -647,7 +648,8 @@ public class MapboxPluginEntry extends CordovaPlugin {
                 } catch (RuntimeException unavailable) {
                     Log.w("MapboxPlugin", "Location check unavailable during map initialization");
                 }
-                double zoom = finiteOption(options, "zoom", locationAvailable ? 12.0 : 5.0);
+                double zoom = !locationAvailable && minZoom != null
+                    ? minZoom : finiteOption(options, "zoom", locationAvailable ? 12.0 : 5.0);
                 double bearing = finiteOption(options, "bearing", 0.0);
                 double pitch = finiteOption(options, "pitch", 0.0);
 
@@ -672,13 +674,6 @@ public class MapboxPluginEntry extends CordovaPlugin {
                 mapView = new MapView(cordova.getActivity());
 
                 if (minZoom != null || maxZoom != null) {
-                    try {
-                        observeAvailability();
-                    } catch (RuntimeException unavailable) {
-                        Log.w("MapboxPlugin", "Keeping initial zoom limits without location updates");
-                    }
-                }
-                if (!locationAvailable && (minZoom != null || maxZoom != null)) {
                     CameraBoundsOptions.Builder bounds = new CameraBoundsOptions.Builder();
                     if (minZoom != null) bounds.minZoom(minZoom);
                     if (maxZoom != null) bounds.maxZoom(maxZoom);
@@ -1772,13 +1767,18 @@ gestures.addOnMoveListener(moveGestureListener);
     }
 
     private CallbackContext availabilityCallback;
+    private boolean mapPaused;
     private boolean observingAvailability;
     private void observeAvailability() {
         if (observingAvailability) return;
         IntentFilter filter = new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION);
         filter.addAction(LocationManager.MODE_CHANGED_ACTION);
-        cordova.getActivity().registerReceiver(availabilityReceiver, filter);
-        observingAvailability = true;
+        try {
+            cordova.getActivity().registerReceiver(availabilityReceiver, filter);
+            observingAvailability = true;
+        } catch (RuntimeException unavailable) {
+            Log.w("MapboxPlugin", "Checking location on resume without provider broadcasts");
+        }
     }
     private Boolean lastAvailability;
     private final BroadcastReceiver availabilityReceiver = new BroadcastReceiver() {
@@ -1788,21 +1788,17 @@ gestures.addOnMoveListener(moveGestureListener);
     };
 
     protected void publishLocationAvailability() {
-        if (!observingAvailability || mapView == null) return;
-        boolean available = locationServiceProblem() == null;
+        if (mapView == null || availabilityCallback == null) return;
+        String problem = locationServiceProblem();
+        boolean available = problem == null;
+        // Invalidate a stopped provider immediately, but start the next fix only
+        // after the map resumes. Settings can emit both broadcasts while paused.
+        if (available && mapPaused) return;
         if (lastAvailability != null && lastAvailability == available) return;
-        if (activeOfflineRegionStore == null && !offlineRegionCameraBoundsActive
-                && (initialCameraMinZoom != null || initialCameraMaxZoom != null)) {
-            CameraBoundsOptions bounds = new CameraBoundsOptions.Builder()
-                .minZoom(available || initialCameraMinZoom == null ? 0.0 : initialCameraMinZoom)
-                .maxZoom(available || initialCameraMaxZoom == null ? 25.5 : initialCameraMaxZoom)
-                .build();
-            if (mapView.getMapboxMap().setBounds(bounds).isError()) {
-                Log.w("MapboxPlugin", "Unable to update location-dependent zoom bounds");
-            }
-        }
         lastAvailability = available;
-        if (availabilityCallback == null) return;
+        if (!available && fusedLocationCallback != null) {
+            stopSharedLocationUpdates(problem);
+        }
         JSONObject payload = new JSONObject();
         try { payload.put("available", available); }
         catch (JSONException error) { return; }
@@ -1854,6 +1850,7 @@ gestures.addOnMoveListener(moveGestureListener);
                     if (latestRecenterLocation != null && location.getElapsedRealtimeNanos()
                             <= latestRecenterLocation.getElapsedRealtimeNanos()) continue;
                     latestRecenterLocation = new Location(location);
+                    recenterTimedOut = false;
                     updateInitialUserLocation(location);
                     if (moveToCurrentLocationCallback != null) {
                         completeMoveToCurrentLocation(new Location(location));
@@ -1909,6 +1906,7 @@ gestures.addOnMoveListener(moveGestureListener);
         LocationCallback old = fusedLocationCallback;
         fusedLocationCallback = null;
         locationSubscriptionReady = false;
+        recenterTimedOut = false;
         if (subscriptionTimeout != null) locationWaitHandler.removeCallbacks(subscriptionTimeout);
         subscriptionTimeout = null;
         if (old != null && fusedLocationClient != null) {
@@ -2118,11 +2116,17 @@ gestures.addOnMoveListener(moveGestureListener);
         unregisterMoveToCurrentLocation();
         String problem = locationServiceProblem();
         if (problem != null) { cancelMoveToCurrentLocation(); callback.error(problem); return; }
+        // A successful registration alone does not guarantee fixes after Settings.
+        // Let a late fix recover normally, or renew the stream on the next retry.
+        if (recenterTimedOut && locationSubscriptionReady) {
+            stopSharedLocationUpdates("MAPBOX_LOCATION_TIMEOUT");
+        }
         moveToCurrentLocationCallback = callback;
         final long generation = sessionGeneration;
         recenterTimeout = () -> {
             if (generation != sessionGeneration || moveToCurrentLocationCallback != callback) return;
             String currentProblem = locationServiceProblem();
+            recenterTimedOut = currentProblem == null;
             cancelMoveToCurrentLocation();
             callback.error(currentProblem != null ? currentProblem
                 : "MAPBOX_LOCATION_TIMEOUT");
@@ -3091,9 +3095,8 @@ gestures.addOnMoveListener(moveGestureListener);
                 Point.fromLngLat(-180.0, -90.0),
                 Point.fromLngLat(180.0, 90.0)
             ));
-        boolean applyLimits = activeOfflineRegionStore != null || locationServiceProblem() != null;
-        bounds.minZoom(applyLimits && initialCameraMinZoom != null ? initialCameraMinZoom : 0.0);
-        bounds.maxZoom(applyLimits && initialCameraMaxZoom != null ? initialCameraMaxZoom : 25.5);
+        bounds.minZoom(initialCameraMinZoom != null ? initialCameraMinZoom : 0.0);
+        bounds.maxZoom(initialCameraMaxZoom != null ? initialCameraMaxZoom : 25.5);
         if (mapView.getMapboxMap().setBounds(bounds.build()).isError()) {
             callback.error("MAPBOX_CAMERA_BOUNDS_RESTORE_FAILED");
             return false;
@@ -6114,9 +6117,9 @@ private boolean addMarkerInternal(
         cleanupStep(() -> OfflineSwitch.getInstance().setMapboxStackConnected(true));
         cancelPendingStyle();
         pendingOverlayToggles.clear();
+        lastAvailability = null;
         if (observingAvailability) {
             observingAvailability = false;
-            lastAvailability = null;
             cleanupStep(() -> cordova.getActivity().unregisterReceiver(availabilityReceiver));
         }
         if (availabilityCallback != null) {
@@ -6517,9 +6520,17 @@ private boolean addMarkerInternal(
     @Override
     public void onResume(boolean multitasking) {
         super.onResume(multitasking);
-        publishLocationAvailability();
         if (mapView != null) {
             mapView.onStart();
+        }
+        mapPaused = false;
+        publishLocationAvailability();
+        // Some devices expose the provider change after the activity resumes.
+        if (availabilityCallback != null && Boolean.FALSE.equals(lastAvailability)) {
+            final long generation = sessionGeneration;
+            locationWaitHandler.postDelayed(() -> {
+                if (generation == sessionGeneration && !mapPaused) publishLocationAvailability();
+            }, 1000L);
         }
         if (isUserTrackingEnabled) {
             startCameraFollow();
@@ -6528,6 +6539,7 @@ private boolean addMarkerInternal(
 
     @Override
     public void onPause(boolean multitasking) {
+        mapPaused = true;
         if (mapView != null) {
             mapView.onStop();
         }

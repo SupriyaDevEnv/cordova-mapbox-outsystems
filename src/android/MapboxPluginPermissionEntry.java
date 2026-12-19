@@ -39,6 +39,8 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
                 } else if (!automatic && locationPermissionRequestInFlight) {
                     queueLocationAction(action, args, callbackContext);
                 } else {
+                    // Record the unavailable state even if Android missed the provider broadcast.
+                    publishLocationAvailability();
                     if (!automatic) offerLocationSettings("MAPBOX_LOCATION_PERMISSION_DENIED".equals(problem));
                     callbackContext.error(problem);
                 }

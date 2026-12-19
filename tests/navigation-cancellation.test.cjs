@@ -7,6 +7,7 @@ function host(platform) {
   const calls = [];
   const context = { module: { exports: {} }, window: { cordova: { platformId: platform } },
     require(name) {
+      if (name === './AndroidTouchRegions') return () => ({ ready: Promise.resolve(), stop() {} });
       assert.equal(name, 'cordova/exec');
       return (ok, fail, service, action, args) => calls.push({ ok, fail, action, args });
     } };
@@ -21,7 +22,106 @@ function expectOverview(calls) {
   camera.ok();
 }
 
+for (const blockFirst of [true, false]) {
+  test('README GPS block updates OutSystems across Settings, early mount=' + blockFirst, async () => {
+    const { api, calls } = host('android');
+    const window = Object.assign(new EventTarget(), {
+      MapboxPlugin: api, innerWidth: 400, innerHeight: 800, devicePixelRatio: 2
+    });
+    const progress = [];
+    const readme = fs.readFileSync('README.md', 'utf8');
+    const run = (heading, extra = {}) => vm.runInNewContext(
+      readme.split('### ' + heading)[1].split('```javascript')[1].split('```')[0],
+      { window, Event, $parameters: { Latitude: 12, Longitude: 77, Zoom: 18,
+        UseMinZoom: true, MinZoom: 3, UseMaxZoom: true, MaxZoom: 19 },
+        $actions: { UpdateGPSAccuracy: (...values) => progress.push(values) }, ...extra });
+    if (blockFirst) run('GPS block OnReady');
+    const initialized = new Promise(($resolve, $reject) =>
+      run('Screen OnReady', { $resolve, $reject }));
+    await new Promise(resolve => setImmediate(resolve));
+    const initial = calls.shift();
+    assert.equal(initial.action, 'initialize');
+    assert.equal(initial.args[0].minZoom, 3);
+    assert.equal(initial.args[0].maxZoom, 19);
+    initial.ok({ status: 'initialized' });
+    await initialized;
+    run('Screen action after InitializeMap');
+    if (!blockFirst) run('GPS block OnReady');
+    const availability = calls.find(c => c.action === 'registerLocationAvailabilityCallback');
+    availability.ok({ available: false });
+    assert.deepEqual(progress.at(-1), [-1, 0]);
+    availability.ok({ available: true });
+    const accuracy = calls.find(c => c.action === 'registerLocationAccuracyCallback');
+    accuracy.ok({ accuracy: 7, gpsStatus: 'good' });
+    assert.deepEqual(progress.at(-1), [7, 90]);
+    accuracy.ok({ accuracy: 7, gpsStatus: 'lost' });
+    assert.deepEqual(progress.at(-1), [-1, 0]);
+    run('GPS block OnDestroy');
+    accuracy.ok({ accuracy: 3, gpsStatus: 'good' });
+    assert.deepEqual(progress.at(-1), [-1, 0]);
+  });
+}
+
 for (const platform of ['android', 'ios']) {
+  for (const blockFirst of [true, false]) {
+    test(platform + ': GPS block and recenter share one stream across Settings, block first=' + blockFirst, async () => {
+      const { api, calls } = host(platform);
+      const readings = [], centered = [];
+      const init = api.initialize({ zoom: 18, minZoom: 3, maxZoom: 19 });
+      calls.shift().ok({ status: 'initialized' });
+      await init;
+      calls.length = 0;
+      const block = () => api.onLocationAccuracyChanged(data => readings.push(data.accuracy));
+      const center = () => api.autoCenterWhenAvailable({
+        zoom: 18, onAccuracyChanged: data => centered.push(data && data.accuracy)
+      });
+      let stop = blockFirst ? block() : center();
+      const availability = calls[0];
+      availability.ok({ available: false });
+      if (blockFirst) center(); else stop = block();
+      assert.deepEqual(calls.map(c => c.action), ['registerLocationAvailabilityCallback']);
+      assert.deepEqual(readings, [-1]);
+      for (const meters of [8, 4]) {
+        availability.ok({ available: true });
+        availability.ok({ available: true });
+        const [accuracy, enable] = calls.slice(-2);
+        assert.equal(accuracy.action, 'registerLocationAccuracyCallback');
+        assert.equal(enable.action, 'enableUserLocation');
+        enable.ok();
+        await Promise.resolve();
+        const move = calls.at(-1);
+        assert.equal(move.action, 'moveToCurrentLocation');
+        assert.equal(move.args[0].zoom, 18);
+        accuracy.ok({ accuracy: meters });
+        move.ok({ accuracy: 99 });
+        await new Promise(resolve => setImmediate(resolve));
+        if (meters === 8) {
+          availability.ok({ available: false });
+          accuracy.ok({ accuracy: 100 });
+        } else {
+          stop();
+          accuracy.ok({ accuracy: 2 });
+        }
+      }
+      assert.deepEqual(readings, [-1, 8, -1, 4]);
+      assert.deepEqual(centered, [null, 8, null, 4, 2]);
+      assert.equal(calls.length, 7);
+    });
+  }
+
+  test(platform + ': separate GPS block gets the recenter fix when the stream starts late', async () => {
+    const { api, calls } = host(platform);
+    const readings = [];
+    api.autoCenterWhenAvailable({ zoom: 18, preserveCameraWhenUnavailable: true });
+    api.onLocationAccuracyChanged(data => readings.push(data.accuracy));
+    calls[0].ok({ available: true });
+    calls.find(c => c.action === 'enableUserLocation').ok();
+    await Promise.resolve();
+    calls.at(-1).ok({ accuracy: 12 });
+    await new Promise(resolve => setImmediate(resolve));
+    calls.find(c => c.action === 'registerLocationAccuracyCallback').ok({ accuracy: 6 });
+    assert.deepEqual(readings, [12, 6]);
+  });
   test(platform + ': denial preserves camera, grant starts accuracy and recenters once', async () => {
     const { api, calls } = host(platform);
     const updates = [];
