@@ -25,8 +25,10 @@ async function setup() {
     getOfflineRegionIds: async () => ({ regions: Array.from(regions.values()) }),
     downloadOfflineRegion: async opts => {
       calls.push(opts);
-      for (const [phase, percent] of [['style',100],['style',2],['tiles',0],['tiles',100]])
-        progress({ phase, percent });
+      opts.styleUrls.forEach((styleUrl,i) => {
+        for (const percent of [0,100]) progress({phase:'style',percent,styleIndex:i+1,styleCount:3,styleUrl});
+      });
+      for (const percent of [0,100]) progress({phase:'tiles',percent});
       const row = { polygon:opts.polygon || polygon, regionId: opts.regionId, markedComplete: true, complete: true,
         sizeBytes: 1048576, styleUrls: opts.styleUrls };
       regions.set(row.regionId, row);
@@ -38,7 +40,15 @@ async function setup() {
     setMapStyle: async () => {},
     loadMarkers: async list => calls.push(list),
     removeMarker: async id => calls.push(id),
-    setLayerVisibility: async opts => calls.push(opts),
+    setLayerVisibility: async opts => {
+      if (blocked === opts.layerId) throw 'MAPBOX_LAYER_NOT_FOUND';
+      calls.push(opts);
+    },
+    setLayerGroupVisibility: async opts => {
+      if (blocked === opts.groupId) throw 'MAPBOX_GROUP_PARTIAL_FAILURE';
+      calls.push(opts);
+    },
+    getLayersByGroup: async () => ({totalLayers:0}),
     estimateOfflineRegionSize: async () => ({estimatedBytes:1048576})
   };
   const configure = install(api, async (action, [opts]) => {
@@ -152,4 +162,29 @@ test('opens the union of saved coverage and restores overlapping markers once', 
   assert.equal(calls.at(-2).offlineCoverage.length,1);
   assert.deepEqual(calls.at(-1).map(m=>m.Id),['m1']);
   await assert.rejects(api.initializeOffline({regionId:'b'}),e=>e==='MAPBOX_OFFLINE_GEOMETRY_MISSING');
+});
+
+test('style-only flow skips markers and accounts for each pack before tile verification', async () => {
+  const {api,events} = await setup();
+  await api.downloadOfflineRegion({regionId:'s'});
+  assert.deepEqual(events.filter(e => e.phase==='styles' && e.phasePercent===100)
+    .map(e => e.overallPercent), [8,12,15]);
+  assert.deepEqual(events.slice(-3).map(e=>e.overallPercent),[98,99,100]);
+  assert.ok(!events.some(e=>e.phase.includes('marker')));
+});
+
+test('layer and group preferences survive a style that lacks their IDs', async () => {
+  const {api,calls,block} = await setup();
+  const layer={layerId:'contours',visible:false}, group={groupId:'trails',visible:true};
+  await api.setLayerVisibility(layer);
+  await api.setLayerGroupVisibility(group);
+  block('contours');
+  await api.setMapStyle({styleUrl:styles[1].url});
+  assert.deepEqual(calls.at(-1),group);
+  block('trails');
+  await api.setMapStyle({styleUrl:styles[2].url});
+  assert.deepEqual(calls.at(-1),layer);
+  block(null);
+  await api.setMapStyle({styleUrl:styles[0].url});
+  assert.deepEqual(calls.slice(-2),[layer,group]);
 });

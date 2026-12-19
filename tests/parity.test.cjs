@@ -22,8 +22,8 @@ test('manual recenter retries can offer settings after permission denial', () =>
 
 test('only online initialization starts an optional native location request alongside style loading', () => {
   const permissions = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
-  assert.match(android, /loadReadyStyle\(styleUrl, "initialized", callback\);\s*requestInitialLocationPermission\(\);/);
-  assert.match(ios, /loadReadyStyle\(styleURI, status: "initialized", command: command\)\s*self\.requestInitialLocationPermission\(\)/);
+  assert.match(android, /loadReadyStyle\(styleUrl, "initialized", callback\);\s*if \(options\.optBoolean\("requestLocationOnInit", true\)\) \{\s*requestInitialLocationPermission\(\);/);
+  assert.match(ios, /loadReadyStyle\(styleURI, status: "initialized", command: command\)\s*if options\["requestLocationOnInit"\] as\? Bool \?\? true \{\s*self\.requestInitialLocationPermission\(\)/);
   for (const source of [android, ios]) {
     assert.equal(source.match(/requestInitialLocationPermission\(\)/g).length, 2); // declaration and call
   }

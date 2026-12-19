@@ -13,7 +13,10 @@ It supports inline maps, behind-WebView maps, markers, current-location movement
 ## Style readiness and sequential OutSystems actions
 
 `initialize()` starts loading the style and automatically requests foreground location permission through the native system dialog when needed. Android accepts approximate or precise access. iOS prompts only while authorization is undetermined. The OS decides whether a dialog can appear after denial. Map loading continues independently of the permission result. This request does not turn on device location services, start tracking, or change the camera. `initializeOffline()` does not automatically prompt. Explicit location actions retain their existing permission flow.
-On a regular map, `minZoom` and `maxZoom` apply only while location services or permission are unavailable. The initial zoom then defaults to 5, clamped to those limits. With location available, the plugin removes the custom limits and uses the requested initial zoom or 12 by default. The limits return if location is disabled. A timeout alone does not disable location services. Downloaded regions keep their own limits.
+
+For browsing without a startup permission dialog, set `requestLocationOnInit: false` in the online initialization options. Supply a map center independent of GPS, such as a selected site. Wait for initialization before adding markers and defer location actions until the user requests them. The option defaults to true.
+
+Online maps honor the requested zoom even without permission or device location services. If zoom is omitted, it defaults to 5 without location and 12 with location. While location is unavailable, the camera clamps zoom to the supplied `minZoom` and `maxZoom`. These limits lift when location becomes available and return if location is disabled. Downloaded regions keep their own limits.
 
 `initialize()`, `setMapStyle()` and `showOfflineRegion()` resolve only when the requested native style has loaded on Android and iOS. A fatal style-load error or a 30-second timeout rejects the operation. The timeout never signals readiness. Close cancels the pending action; late callbacks cannot complete a newer map session. Concurrent style requests are rejected: await the current request before replacing the style.
 
@@ -34,6 +37,8 @@ Await `MapboxPlugin.close()` before initializing the next map. Pending Promise o
 In the map screen's **OnDestroy** client action, add a JavaScript node with this exact code (no input/output parameters needed):
 
 ```javascript
+delete window.__mapboxInitPromise;
+delete window.mainMapLastGps;
 var plugin = window.MapboxPlugin;
 if (plugin && typeof plugin.close === "function") {
     window.__mapboxScreenClose = plugin.close().catch(function (error) {
@@ -109,6 +114,58 @@ Follow the [OutSystems integration guide](docs/offline-maps-actions.md) to enabl
 - **Progress:** `onOfflineDownloadProgress` events also include `completedBytes` and `completedMB` during the `style` and `tiles` phases, alongside `completed`, `required` and `percent`.
 - **Opening a downloaded map:** `initializeOffline({ regionId: 'trail-42' })` opens that region from the device. It reads the saved geometry and style, centres on the region and fits it to the view. It rejects if the region is missing or was downloaded into the legacy shared store. `latitude`, `longitude` and `zoom` are optional initial-camera overrides. Add boundaries, paths and layer settings after initialization, as with `initialize`.
 - Style URLs and underlying SDK error details are no longer included in plugin diagnostic logs.
+
+### Offline styles, download progress and layer controls
+
+Configure three distinct Studio styles after Cordova is ready, before initializing the online selection map. Use an asynchronous element for each example.
+
+```javascript
+window.MapboxPlugin.configureOfflineStyles({
+  styles: [
+    { id: "base", url: $parameters.Style1Url },
+    { id: "terrain", url: $parameters.Style2Url },
+    { id: "satellite", url: $parameters.Style3Url }
+  ],
+  defaultStyleUrl: $parameters.Style1Url
+}).then(function () { $resolve(); }).catch($reject);
+```
+
+After initialization, supply the captured GeoJSON polygon. Omit markers for a new styles-and-tiles download. Bind the progress indicator to `overallPercent`. During style downloads, `styleIndex`, `styleCount` and `styleUrl` identify the current pack. Without markers, tiles reach 98%, verification reaches 99% and completion reaches 100%.
+
+```javascript
+(async function () {
+  try {
+    var plugin = window.MapboxPlugin;
+    plugin.onOfflineDownloadProgress(function (event) {
+      $actions.OnDownloadProgress(JSON.stringify(event));
+    });
+    var result = await plugin.downloadOfflineRegion({
+      regionId: $parameters.RegionId,
+      polygon: JSON.parse($parameters.PolygonJson),
+      detail: $parameters.Detail,
+      wifiOnly: $parameters.WifiOnly
+    });
+    $parameters.ResultJson = JSON.stringify(result);
+    $resolve();
+  } catch (error) { $reject(new Error(String(error))); }
+})();
+```
+
+Open the saved region and apply controls using IDs present in the selected style. Later style switches skip saved controls absent from the new style and restore them when available again.
+
+```javascript
+(async function () {
+  try {
+    var plugin = window.MapboxPlugin;
+    await plugin.close();
+    await plugin.initializeOffline({ regionId: $parameters.RegionId });
+    await plugin.setMapStyle({ styleUrl: $parameters.Style });
+    await plugin.setLayerVisibility({ layerId: $parameters.LayerId, visible: $parameters.LayerVisible });
+    await plugin.setLayerGroupVisibility({ groupId: $parameters.GroupId, visible: $parameters.GroupVisible });
+    $resolve();
+  } catch (error) { $reject(new Error(String(error))); }
+})();
+```
 
 ## Error codes
 
@@ -370,39 +427,78 @@ Android OS version. Older builds used a fixed 72x96 physical-pixel bitmap, which
 made pins smaller in logical screen units on high-density devices. This correction
 enlarges those pins to the intended logical size. iOS marker sizing is unchanged.
 
-Call `initialize` once when the map screen opens.
+### Screen OnReady — InitializeMap
+
+Use an asynchronous JavaScript element. Supply a site or region center that is available without GPS. Map Latitude to Latitude and Longitude to Longitude. Use zoom 5 for a broad initial view or your preferred site zoom. TopOffset and BottomOffset are CSS pixels. This example sizes the viewport directly and ignores MapAreaClass.
 
 ```javascript
-var dpr = window.devicePixelRatio || 1;
-
-var topOffset = 90;
-var bottomOffset = 55;
-var mapHeight = window.innerHeight - topOffset - bottomOffset;
-
-window.MapboxPlugin.close()
-  .catch(function () {})
-  .then(function () {
-    return window.MapboxPlugin.initialize({
-      behindWebView: true,
-      inline: true,
-
-      x: 0,
-      y: Math.round(topOffset * dpr),
-      width: Math.round(window.innerWidth * dpr),
-      height: Math.round(mapHeight * dpr),
-
-      styleUrl: $parameters.Style,
-
-      latitude: $parameters.Latitude,
-      longitude: $parameters.Longitude,
-      zoom: $parameters.Zoom,
-      bearing: 0,
-      pitch: 0
+(function () {
+  function number(value, min, max) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
+    var n = Number(value);
+    return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+  }
+  function finish(task) {
+    task.then(function () { $resolve(); }, function (e) {
+      $reject(e instanceof Error ? e : new Error(String(e)));
     });
-  })
-  .then($resolve)
-  .catch($reject);
+  }
+  if (window.__mapboxInitPromise) return finish(window.__mapboxInitPromise);
+  var task = Promise.resolve(window.__mapboxScreenClose).then(function () {
+    if (window.__mapboxInitPromise !== task) throw new Error("MAPBOX_OPERATION_CANCELLED");
+    var p = $parameters;
+    var plugin = window.MapboxPlugin;
+    if (!plugin || !plugin.initialize) throw new Error("Mapbox plugin unavailable");
+    var dpr = number(window.devicePixelRatio, 0, Infinity) || 1;
+    var width = Math.round(window.innerWidth * dpr);
+    var height = Math.round(window.innerHeight * dpr);
+    if (!(width > 0 && height > 0)) throw new Error("Map viewport unavailable");
+    var top = Math.round((number(p.TopOffset, 0, Infinity) || 0) * dpr);
+    var bottom = Math.round((number(p.BottomOffset, 0, Infinity) || 0) * dpr);
+    if (top + bottom >= height) top = bottom = 0;
+    var lat = number(p.Latitude, -90, 90);
+    var lon = number(p.Longitude, -180, 180);
+    var center = lat !== undefined && lon !== undefined;
+    var options = {
+      behindWebView: true, inline: true,
+      x: 0, y: top, width: width, height: height - top - bottom,
+      latitude: center ? lat : 0, longitude: center ? lon : 0,
+      zoom: center ? number(p.Zoom, 0, 25.5) : 1, bearing: 0, pitch: 0
+    };
+    if (typeof p.Style === "string" && p.Style.trim()) options.styleUrl = p.Style.trim();
+    var min = p.UseMinZoom ? number(p.MinZoom, 0, 25.5) : undefined;
+    var max = p.UseMaxZoom ? number(p.MaxZoom, 0, 25.5) : undefined;
+    if (center && !(min > max)) {
+      if (min !== undefined) options.minZoom = min;
+      if (max !== undefined) options.maxZoom = max;
+    }
+    return plugin.initialize(options).catch(function (e) {
+      var code = e && (e.code || e.message) || e;
+      if (window.__mapboxInitPromise !== task || !options.styleUrl ||
+          !["MAPBOX_STYLE_URL_NOT_ALLOWED", "MAPBOX_STYLE_LOAD_FAILED",
+            "MAPBOX_STYLE_LOAD_TIMEOUT"].includes(code)) throw e;
+      delete options.styleUrl;
+      // A rejected URL fails before the first permission request.
+      if (code !== "MAPBOX_STYLE_URL_NOT_ALLOWED") options.requestLocationOnInit = false;
+      return plugin.initialize(options);
+    });
+  }).then(function () {
+    if (window.__mapboxInitPromise !== task) throw new Error("MAPBOX_OPERATION_CANCELLED");
+    delete window.__mapboxInitPromise;
+    window.dispatchEvent(new Event("MainMapLoaded"));
+  }, function (e) {
+    if (window.__mapboxInitPromise === task) {
+      delete window.__mapboxInitPromise;
+      window.dispatchEvent(new Event("MainMapLoadFailed"));
+    }
+    throw e;
+  });
+  window.__mapboxInitPromise = task;
+  finish(task);
+})();
 ```
+
+Run the [automatic recenter action](#move-to-current-location-once) after success. Location permission is independent of map readiness. A custom style failure gets one retry with Mapbox Streets. Each attempt has its own 30-second style timeout. Missing credentials, an unavailable SDK or a failed default style can still reject the action.
 
 `setCamera` and `flyTo` support partial camera updates: omitted latitude, longitude, zoom, bearing, or pitch values preserve the current camera value on both platforms. `initialize` applies its optional bearing and pitch on both platforms.
 
@@ -425,8 +521,8 @@ When both bounds are provided, `minZoom` must be less than or equal to `maxZoom`
 equal values lock the camera zoom. Native entry points enforce the same validation.
 Either bound may be supplied alone. `null`, `undefined`, or an omitted bound leaves
 that bound at the SDK's previous/default behavior; no replacement default is injected.
-If a supplied bound conflicts with the untouched SDK default, initialization rejects
-instead of changing the omitted bound. Supply both bounds to request a range beyond
+If the SDK rejects the supplied bounds during online initialization, the map keeps
+its default limits and continues loading. Supply both bounds to request a range beyond
 the defaults. Reinitializing without bounds restores the original SDK behavior.
 
 These limits constrain the initial camera, zoom gestures, and later camera updates
@@ -559,36 +655,85 @@ window.MapboxPlugin.flyTo({
 
 ## Move To Current Location Once
 
-To show the blue dot and center once whenever location becomes available, run this asynchronous OutSystems JavaScript element after `initialize()` succeeds. Use it in place of the existing enable, track and move sequence.
+### Screen action after InitializeMap
+
+Use a separate synchronous JavaScript element once per map. This starts automatic recentering and forwards accuracy to the GPS block when present. Keep the percentage calculation in the block. The screen retains only accuracy and status for a block that mounts later.
 
 ```javascript
-window.MapboxPlugin.autoCenterWhenAvailable({ zoom: 15 }, function (code) {
+(function () {
+  function forward(data) {
+    var reading = data ? { accuracy: data.accuracy, gpsStatus: data.gpsStatus } : null;
+    window.mainMapLastGps = reading;
+    if (window.mainMapGpsListener) window.mainMapGpsListener(reading);
+  }
+  forward(null);
+  window.MapboxPlugin.autoCenterWhenAvailable({
+    zoom: 18,
+    preserveCameraWhenUnavailable: true,
+    onAccuracyChanged: forward
+  }, function (code) {
+    forward(null);
     console.warn("Mapbox automatic centering", code);
-});
-$resolve();
+  });
+})();
 ```
 
-This registers a listener and lets the action finish immediately. If location is already available, centering starts immediately. Otherwise the listener waits for permission and location services without displaying an error. A location timeout leaves the map usable. The next off-to-on transition triggers another attempt. Continuous camera tracking is left unchanged. Closing or reinitializing the map removes the listener. Register it again for each new map. This feature requires a native rebuild on both platforms.
+### GPS block OnReady
 
-For GPS accuracy progress, pass an optional `onAccuracyChanged(data)` function alongside `zoom` in that same call. It receives the `onLocationAccuracyChanged` payload while location is available and `null` when unavailable. Clear progress for null, negative accuracy, or a waiting or lost fix. The listener registers again when location returns. It replaces a separate accuracy registration, so use only one of the two approaches.
+Use a synchronous JavaScript element. The block can load before or after the screen action. Use one GPS indicator per screen. Display a dash for accuracy -1. The percentages are application display thresholds.
+
+```javascript
+window.mainMapGpsListener = function (data) {
+  if (!data || !Number.isFinite(data.accuracy) || data.accuracy < 0 ||
+      data.gpsStatus === "waiting" || data.gpsStatus === "lost") {
+    $actions.UpdateGPSAccuracy(-1, 0);
+    return;
+  }
+  var meters = Math.round(data.accuracy);
+  var percentage = meters <= 5 ? 100 : meters <= 10 ? 90 :
+    meters <= 20 ? 75 : meters <= 30 ? 60 : meters <= 50 ? 40 :
+    meters <= 100 ? 20 : 0;
+  $actions.UpdateGPSAccuracy(meters, percentage);
+};
+window.mainMapGpsListener(window.mainMapLastGps);
+```
+
+### GPS block OnDestroy
+
+```javascript
+delete window.mainMapGpsListener;
+```
+
+The parent screen owns the map and closes it in [OnDestroy](#outsystems-screen-ondestroy).
+
+### Automatic recenter behavior
+
+`autoCenterWhenAvailable` registers a listener and lets the action finish immediately. If location is already available, centering starts immediately. Otherwise the listener waits for permission and location services without displaying an error. A location timeout leaves the map usable. The next off-to-on transition triggers another attempt. Continuous camera tracking is left unchanged. Closing or reinitializing the map removes the listener. Register it again for each new map. This feature requires a native rebuild on both platforms.
+
+The screen example passes the optional `onAccuracyChanged(data)` function alongside `zoom` in that same call. It receives the `onLocationAccuracyChanged` payload while location is available and `null` when unavailable. Clear progress for null, negative accuracy, or a waiting or lost fix. The listener registers again when location returns. It replaces a separate accuracy registration, so use only one of the two approaches.
 
 If the stream has no usable reading yet, automatic centering also provides the position result's `accuracy` in meters. This initial result may omit `gpsStatus`. A stream that failed during startup is registered again after a successful move.
 
-When location services or permission are unavailable, `autoCenterWhenAvailable` sets zoom 5 once while preserving the current center. Users can still zoom manually. Camera bounds must allow zoom 5. When location returns, the next successful recenter uses the configured zoom (15 above).
+When location services or permission are unavailable, `autoCenterWhenAvailable` defaults to zoom 5 while preserving the current center. Set `preserveCameraWhenUnavailable: true` to keep the current zoom as well. When location returns, the next successful recenter uses the configured zoom (18 above).
 
 For a manual recenter button, call `moveToCurrentLocation({ zoom: 18 })` directly. Each tap with permission denied or device location switched off offers Settings. Dismiss the dialog before tapping again. Android opens app permissions or device location settings as appropriate. iOS opens app settings and provides directions for device-wide Location Services. An initial permission prompt may appear first. Automatic centering skips the Settings alert. Handle `MAPBOX_LOCATION_PERMISSION_DENIED`, `MAPBOX_LOCATION_DISABLED` and `MAPBOX_LOCATION_SERVICE_UNAVAILABLE` silently in the button action. Returning from Settings uses the registered automatic centering zoom. Tap again for the manual zoom.
 
-For a single manual move when access has already been granted, use the following example.
+### My Location button
+
+Use an asynchronous JavaScript element. Let the native action handle Settings and propagate unexpected errors.
 
 ```javascript
-window.MapboxPlugin.enableUserLocation()
-  .then(function () {
-    return window.MapboxPlugin.moveToCurrentLocation({
-      zoom: 15
-    });
-  })
-  .then($resolve)
-  .catch($reject);
+window.MapboxPlugin.moveToCurrentLocation({ zoom: 18 }).then(function () {
+  $resolve();
+}, function (error) {
+  var code = error && (error.code || error.message) || error;
+  if (["MAPBOX_LOCATION_PERMISSION_DENIED", "MAPBOX_LOCATION_DISABLED",
+       "MAPBOX_LOCATION_SERVICE_UNAVAILABLE"].includes(code)) {
+    $resolve();
+    return;
+  }
+  $reject(error instanceof Error ? error : new Error(String(error)));
+});
 ```
 
 This is different from tracking. The user can still drag the map away after this call.

@@ -58,8 +58,10 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
     private func publishLocationAvailability() {
         guard mapView != nil else { return }
         let status = permissionLocationManager.authorizationStatus
-        let available = status == .authorizedAlways || status == .authorizedWhenInUse
-        guard available != lastAvailability, updateLocationZoomBounds(available: available) else { return }
+        let available = (status == .authorizedAlways || status == .authorizedWhenInUse)
+            && CLLocationManager.locationServicesEnabled()
+        guard available != lastAvailability else { return }
+        _ = updateLocationZoomBounds(available: available)
         lastAvailability = available
         guard let id = availabilityCallback else { return }
         sendKeepCallback(id, payload: ["available": available])

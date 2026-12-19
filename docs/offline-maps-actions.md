@@ -43,6 +43,33 @@ $parameters.MarkerCount = preview.totalMarkers;
 $parameters.FilteredMarkersJson = JSON.stringify(preview.markers);
 ```
 
+## Download styles and tiles only
+
+Configure styles first, then initialize the online selection map. Register progress after initialization. Use the captured polygon as the input to the download. Omit the markers option for this phase.
+
+```js
+(async function () {
+  try {
+    const p = window.MapboxPlugin;
+    p.onOfflineDownloadProgress(event => {
+      $actions.OnDownloadProgress(JSON.stringify(event));
+    });
+    const result = await p.downloadOfflineRegion({
+      regionId: $parameters.RegionId,
+      polygon: JSON.parse($parameters.PolygonJson),
+      detail: $parameters.Detail,
+      wifiOnly: $parameters.WifiOnly
+    });
+    $parameters.ResultJson = JSON.stringify(result);
+    $resolve();
+  } catch (error) { $reject(new Error(String(error))); }
+})();
+```
+
+Bind the progress bar to overallPercent. The styles phase reports styleIndex (one-based), styleCount (packs requiring work) and styleUrl. When all packs are current, the download can proceed directly to tiles. Tiles reach 98%, verification reaches 99% and completion reaches 100%. Save ResultJson on success.
+
+Close the selection map, call initializeOffline({regionId}), then use setMapStyle({styleUrl}), setLayerVisibility({layerId, visible}) and setLayerGroupVisibility({groupId, visible}). Use the actual Studio layer ID or mapbox:group metadata ID. During style switching, saved controls missing from the target style are skipped and replayed when available again.
+
 ## Download and persist
 
 The example calls OnDownloadProgress(ProgressJson) and SaveOfflineMap(ResultJson, MarkersJson) in the host app. Supply candidate JSON as MarkersJson. Omit persist if you only need plugin storage. If supplied, SaveOfflineMap must reject on failure. Register the listener after map initialization. Close and reinitialization clear Cordova listeners. The following asynchronous JavaScript node uses the polygon from AreaJson. It expects Success, ErrorMessage, ResultJson and EstimatedMB outputs.

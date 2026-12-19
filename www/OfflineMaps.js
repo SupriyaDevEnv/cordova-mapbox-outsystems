@@ -134,9 +134,10 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
       const tiles = /^tiles/.test(p.phase);
       const style = /^style/.test(p.phase);
       const pc = Math.min(100, Math.max(0, Number(p.percent) || 0));
+      const stylePercent = p.styleCount ? ((p.styleIndex - 1) * 100 + pc) / p.styleCount : pc;
       if (tiles) j.mb = Math.max(j.mb, p.completedMB || 0);
       notify(j, tiles ? 'tiles' : style ? 'styles' : 'preparing',
-        tiles ? 15 + pc * 0.7 : style ? 5 + pc / 10 : 2,
+        tiles ? 15 + pc * (j.withMarkers ? 0.7 : 0.83) : style ? 5 + stylePercent / 10 : 2,
         Object.assign({}, p, { nativePhase: p.phase, phasePercent: pc,
           completedResources: p.completed, requiredResources: p.required }));
     }, error);
@@ -186,6 +187,7 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
       const styleUrl = options.styleUrl || config.defaultUrl;
       if (!config.urls.includes(styleUrl)) throw 'MAPBOX_STYLE_URL_NOT_ALLOWED';
       const j = start(id, 'map', estimatedTotalMB);
+      j.withMarkers = markers !== undefined;
       try {
         notify(j, 'preparing', 0);
         check(j);
@@ -196,14 +198,18 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
         check(j);
         j.mb = result.sizeBytes / 1048576;
         j.stage = 'markers';
-        notify(j, 'markers', 85);
+        if (j.withMarkers) notify(j, 'markers', 85);
         // Pass a list (including []) or a promise-returning OutSystems adapter.
         const [prior] = await cache.read('snapshots', [id]);
         check(j);
-        const supplied = typeof markers === 'function' ? await markers(result) : markers;
-        check(j);
-        const list = supplied === undefined ? (prior?.markers || []) : supplied;
-        result.markerImages = await images(j, list, options.wifiOnly, result.polygon);
+        if (!j.withMarkers && !prior?.markers?.length) {
+          await cache.save(id, new Map(), { polygon: result.polygon, markers: [], savedAt: Date.now() });
+        } else {
+          const supplied = typeof markers === 'function' ? await markers(result) : markers;
+          check(j);
+          const list = supplied === undefined ? (prior?.markers || []) : supplied;
+          result.markerImages = await images(j, list, options.wifiOnly, result.polygon);
+        }
         await finish(j, result, persist);
         return result;
       } catch (e) { fail(j, e); } finally { release(j); }
@@ -441,7 +447,17 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
     if (records.size) await render(Array.from(records.values()).filter(m => !hidden.has(group(m))), { replace: false });
     for (const [name, opts] of layers.values()) {
       if (generation() !== session) throw cancelled;
-      await base[name](opts);
+      try {
+        await base[name](opts);
+      } catch (error) {
+        // A layer may exist in only one style. Retain its preference for the return trip.
+        if (error === 'MAPBOX_LAYER_NOT_FOUND') continue;
+        if (name === 'setLayerGroupVisibility' && error === 'MAPBOX_GROUP_PARTIAL_FAILURE') {
+          const group = await base.getLayersByGroup({groupId:opts.groupId});
+          if (group.totalLayers === 0) continue;
+        }
+        throw error;
+      }
     }
     return result;
   };

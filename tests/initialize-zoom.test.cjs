@@ -21,6 +21,14 @@ function bridge() {
   return { api: context.module.exports, calls };
 }
 
+test('online browsing forwards a fixed camera and skips the startup permission request', async () => {
+  const { api, calls } = bridge();
+  const options = { latitude: 12.9716, longitude: 77.5946, zoom: 16, requestLocationOnInit: false };
+  const result = await api.initialize(options);
+  assert.equal(result.status, 'initialized');
+  assert.deepEqual({ ...calls[0].args[0] }, options);
+});
+
 test('initialize preserves absent, null, and undefined bounds without inserting defaults', async () => {
   const { api, calls } = bridge();
   for (const options of [undefined, {}, { minZoom: null }, { maxZoom: null },
@@ -85,18 +93,18 @@ test('native source guards preserve optional bounds and enforce constraints befo
   for (const body of [a, i]) {
     assert.ok(body.indexOf('optionalCameraZoom') < body.indexOf('closeInternal()'));
     assert.match(body, /minZoom > maxZoom/);
-    assert.match(body, /MAPBOX_ZOOM_BOUNDS_CONFLICT/);
+    assert.match(body, /Ignoring conflicting zoom bounds/);
   }
   assert.match(a, /if \(!locationAvailable && \(minZoom != null \|\| maxZoom != null\)\)/);
   assert.match(a, /if \(minZoom != null\) bounds\.minZoom\(minZoom\)/);
   assert.match(a, /if \(maxZoom != null\) bounds\.maxZoom\(maxZoom\)/);
   assert.ok(a.indexOf('setBounds(') < a.indexOf('setCamera('));
   assert.match(a, /setBounds\(bounds\.build\(\)\)\.isError\(\)/);
-  assert.match(a, /locationAvailable = locationServiceProblem\(\) == null;\s*double zoom = locationAvailable\s*\? finiteOption\(options, "zoom", 12\.0\)\s*: 5\.0;/);
+  assert.ok(a.includes('double zoom = finiteOption(options, "zoom", locationAvailable ? 12.0 : 5.0);'));
   assert.match(i, /if !locationAvailable && \(minZoom != nil \|\| maxZoom != nil\)/);
   assert.match(i, /try mapView\.mapboxMap\.setCameraBounds/);
   assert.match(i, /maxZoom: maxZoom, minZoom: minZoom/);
-  assert.match(i, /locationAvailable = self\.locationServicesAvailable\(\)\s*let zoom = locationAvailable\s*\? self\.doubleOption\(options\["zoom"\], defaultValue: 12\)\s*: 5/);
+  assert.ok(i.includes('let zoom = self.doubleOption(options["zoom"], defaultValue: locationAvailable ? 12 : 5)'));
   const availability = ios.split('private func locationServicesAvailable()')[1].split('\n    }')[0];
   assert.match(availability, /CLLocationManager\.locationServicesEnabled\(\)/);
   assert.match(availability, /authorizedWhenInUse.*authorizedAlways/);

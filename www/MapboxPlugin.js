@@ -477,6 +477,8 @@ var api = {
     var moveOptions = Object.assign({}, options);
     var onAccuracy = moveOptions.onAccuracyChanged;
     delete moveOptions.onAccuracyChanged;
+    var preserveCamera = moveOptions.preserveCameraWhenUnavailable === true;
+    delete moveOptions.preserveCameraWhenUnavailable;
     moveOptions.automatic = true;
     var available;
     var change = 0;
@@ -508,6 +510,7 @@ var api = {
         });
       }
       function showOverview() {
+        if (preserveCamera) return;
         api.setCamera({ zoom: 5 }).catch(function (code) {
           if (active()) report(code);
         });

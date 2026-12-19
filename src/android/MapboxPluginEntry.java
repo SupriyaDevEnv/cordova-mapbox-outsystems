@@ -641,10 +641,13 @@ public class MapboxPluginEntry extends CordovaPlugin {
             }
                 double latitude = options.optDouble("latitude", 0.0);
                 double longitude = options.optDouble("longitude", 0.0);
-                boolean locationAvailable = locationServiceProblem() == null;
-                double zoom = locationAvailable
-                    ? finiteOption(options, "zoom", 12.0)
-                    : 5.0;
+                boolean locationAvailable = false;
+                try {
+                    locationAvailable = locationServiceProblem() == null;
+                } catch (RuntimeException unavailable) {
+                    Log.w("MapboxPlugin", "Location check unavailable during map initialization");
+                }
+                double zoom = finiteOption(options, "zoom", locationAvailable ? 12.0 : 5.0);
                 double bearing = finiteOption(options, "bearing", 0.0);
                 double pitch = finiteOption(options, "pitch", 0.0);
 
@@ -668,15 +671,21 @@ public class MapboxPluginEntry extends CordovaPlugin {
 
                 mapView = new MapView(cordova.getActivity());
 
-                if (minZoom != null || maxZoom != null) observeAvailability();
+                if (minZoom != null || maxZoom != null) {
+                    try {
+                        observeAvailability();
+                    } catch (RuntimeException unavailable) {
+                        Log.w("MapboxPlugin", "Keeping initial zoom limits without location updates");
+                    }
+                }
                 if (!locationAvailable && (minZoom != null || maxZoom != null)) {
                     CameraBoundsOptions.Builder bounds = new CameraBoundsOptions.Builder();
                     if (minZoom != null) bounds.minZoom(minZoom);
                     if (maxZoom != null) bounds.maxZoom(maxZoom);
                     if (mapView.getMapboxMap().setBounds(bounds.build()).isError()) {
-                        closeInternal();
-                        callback.error("MAPBOX_ZOOM_BOUNDS_CONFLICT");
-                        return;
+                        initialCameraMinZoom = null;
+                        initialCameraMaxZoom = null;
+                        Log.w("MapboxPlugin", "Ignoring conflicting zoom bounds");
                     }
                 }
 
@@ -781,7 +790,9 @@ if (gestures != null) {
                     .build());
 
                 loadReadyStyle(styleUrl, "initialized", callback);
-                requestInitialLocationPermission();
+                if (options.optBoolean("requestLocationOnInit", true)) {
+                    requestInitialLocationPermission();
+                }
             } catch (Throwable e) {
                 callback.error(sanitizeError("MAPBOX_MAP_INIT_FAILED", e));
                 closeInternal();
@@ -1788,7 +1799,6 @@ gestures.addOnMoveListener(moveGestureListener);
                 .build();
             if (mapView.getMapboxMap().setBounds(bounds).isError()) {
                 Log.w("MapboxPlugin", "Unable to update location-dependent zoom bounds");
-                return;
             }
         }
         lastAvailability = available;
@@ -2495,10 +2505,12 @@ gestures.addOnMoveListener(moveGestureListener);
     private void loadNextStyle(List<String> missing, int index, StylePackLoadOptions stylePackOptions, long downloadGeneration,
                                long downloadToken, CallbackContext callback, Runnable ready) {
         if (index == missing.size()) { ready.run(); return; }
+        sendOfflineProgress("style", 0, 1, -1, index + 1, missing.size(), missing.get(index));
         activeStylePackDownload = activeOfflineManager.loadStylePack(
             missing.get(index),
             stylePackOptions,
-            progress -> runForDownload(downloadGeneration, downloadToken, () -> sendOfflineProgress("style", progress.getCompletedResourceCount(), progress.getRequiredResourceCount(), progress.getCompletedResourceSize())),
+            progress -> runForDownload(downloadGeneration, downloadToken, () -> sendOfflineProgress("style", progress.getCompletedResourceCount(), progress.getRequiredResourceCount(),
+                progress.getCompletedResourceSize(), index + 1, missing.size(), missing.get(index))),
             expectedStylePack -> runForDownload(downloadGeneration, downloadToken, () -> expectedStylePack.fold(
                 error -> {
                     if (downloadGeneration != sessionGeneration) return null;
@@ -3267,9 +3279,19 @@ gestures.addOnMoveListener(moveGestureListener);
 
     /** completedBytes is -1 when unknown (start/setup phases). */
     private void sendOfflineProgress(String phase, long completed, long required, long completedBytes) {
+        sendOfflineProgress(phase, completed, required, completedBytes, 0, 0, null);
+    }
+
+    private void sendOfflineProgress(String phase, long completed, long required, long completedBytes,
+                                     int styleIndex, int styleCount, String styleUrl) {
         try {
             JSONObject payload = new JSONObject();
             payload.put("type", "offlineDownloadProgress");
+            if (styleUrl != null) {
+                payload.put("styleIndex", styleIndex);
+                payload.put("styleCount", styleCount);
+                payload.put("styleUrl", styleUrl);
+            }
             payload.put("phase", phase);
             payload.put("completed", completed);
             payload.put("required", required);
@@ -3279,7 +3301,8 @@ gestures.addOnMoveListener(moveGestureListener);
                 payload.put("completedMB", Math.round(completedBytes / 1048576.0 * 10.0) / 10.0);
             }
             long now = System.currentTimeMillis();
-            if (now - lastKeepCallbackOfflineMs >= CALLBACK_RATE_LIMIT_MS) {
+            if ("tiles-start".equals(phase) || (styleUrl != null && completedBytes < 0)
+                    || now - lastKeepCallbackOfflineMs >= CALLBACK_RATE_LIMIT_MS) {
                 lastKeepCallbackOfflineMs = now;
                 sendKeepCallback(offlineDownloadProgressCallback, payload);
             }

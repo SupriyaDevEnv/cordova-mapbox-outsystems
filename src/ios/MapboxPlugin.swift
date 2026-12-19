@@ -234,9 +234,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             let locationAvailable = self.locationServicesAvailable()
-            let zoom = locationAvailable
-                ? self.doubleOption(options["zoom"], defaultValue: 12)
-                : 5
+            let zoom = self.doubleOption(options["zoom"], defaultValue: locationAvailable ? 12 : 5)
             let bearing = self.doubleOption(options["bearing"], defaultValue: 0)
             let pitch = self.doubleOption(options["pitch"], defaultValue: 0)
             let styleUrl = options["styleUrl"] as? String ?? StyleURI.streets.rawValue
@@ -278,8 +276,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                     // Reapply after bounds: MapInitOptions may have clamped zoom to SDK defaults.
                     mapView.mapboxMap.setCamera(to: camera)
                 } catch {
-                    self.sendError("MAPBOX_ZOOM_BOUNDS_CONFLICT", command)
-                    return
+                    self.initialCameraMinZoom = nil
+                    self.initialCameraMaxZoom = nil
+                    NSLog("MapboxPlugin: Ignoring conflicting zoom bounds")
                 }
             }
 
@@ -334,7 +333,9 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             }
 
             self.loadReadyStyle(styleURI, status: "initialized", command: command)
-            self.requestInitialLocationPermission()
+            if options["requestLocationOnInit"] as? Bool ?? true {
+                self.requestInitialLocationPermission()
+            }
         }
     }
 
@@ -2379,7 +2380,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 phase: "tiles-start",
                 completed: 0,
                 required: 100,
-                force: detailedProgress
+                force: true
             )
             self.downloadOfflineTiles(
                 offlineManager: offlineManager,
@@ -2402,6 +2403,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
         func loadNextStyle(_ styles: [StyleURI], _ index: Int) {
             guard index < styles.count else { startTiles(); return }
+            self.sendOfflineProgress(phase: "style", completed: 0, required: 1, force: true,
+                styleIndex: index + 1, styleCount: styles.count, styleUrl: styles[index].rawValue)
             self.activeStylePackDownload = offlineManager.loadStylePack(
                 for: styles[index],
                 loadOptions: stylePackOptions
@@ -2411,7 +2414,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                         phase: "style",
                         completed: UInt64(progress.completedResourceCount),
                         required: UInt64(progress.requiredResourceCount),
-                        completedBytes: Int64(progress.completedResourceSize)
+                        completedBytes: Int64(progress.completedResourceSize),
+                        styleIndex: index + 1, styleCount: styles.count, styleUrl: styles[index].rawValue
                     )
                 }
             } completion: { result in
@@ -3341,7 +3345,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         completedBytes: Int64 = -1,
         stage: String? = nil,
         message: String? = nil,
-        force: Bool = false
+        force: Bool = false,
+        styleIndex: Int = 0,
+        styleCount: Int = 0,
+        styleUrl: String? = nil
     ) {
         let percent = required > 0 ? Int(round((Double(completed) * 100.0) / Double(required))) : 0
         let now = ProcessInfo.processInfo.systemUptime
@@ -3357,6 +3364,11 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         if completedBytes >= 0 {
             payload["completedBytes"] = NSNumber(value: completedBytes)
             payload["completedMB"] = (Double(completedBytes) / 1048576.0 * 10).rounded() / 10
+        }
+        if let styleUrl = styleUrl {
+            payload["styleIndex"] = styleIndex
+            payload["styleCount"] = styleCount
+            payload["styleUrl"] = styleUrl
         }
         if let stage = stage { payload["stage"] = stage }
         if let message = message { payload["message"] = message }

@@ -22,6 +22,30 @@ function expectOverview(calls) {
 }
 
 for (const platform of ['android', 'ios']) {
+  test(platform + ': denial preserves camera, grant starts accuracy and recenters once', async () => {
+    const { api, calls } = host(platform);
+    const updates = [];
+    api.autoCenterWhenAvailable({ zoom: 15, preserveCameraWhenUnavailable: true,
+      onAccuracyChanged: data => updates.push(data) });
+    const listener = calls[0];
+    listener.ok({ available: false });
+    assert.deepEqual(updates, [null]);
+    assert.equal(calls.length, 1);
+    listener.ok({ available: true });
+    listener.ok({ available: true });
+    assert.equal(calls[1].action, 'registerLocationAccuracyCallback');
+    assert.equal(calls[2].action, 'enableUserLocation');
+    calls[2].ok();
+    await Promise.resolve();
+    assert.equal(calls[3].action, 'moveToCurrentLocation');
+    assert.deepEqual({ ...calls[3].args[0] }, { zoom: 15, automatic: true });
+    calls[3].ok({ accuracy: 7 });
+    await new Promise(resolve => setImmediate(resolve));
+    listener.ok({ available: false });
+    calls[1].ok({ accuracy: 12 });
+    assert.deepEqual(updates, [null, { accuracy: 7 }, null]);
+    assert.equal(calls.length, 4);
+  });
   test(platform + ': no fix falls back to zoom 5 even with an explicit initial zoom', async () => {
     const { api, calls } = host(platform);
     const init = api.initialize({ zoom: 14 });

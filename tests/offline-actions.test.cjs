@@ -135,10 +135,10 @@ test('estimates use the shared tile count and report the download limits', () =>
 
 test('storage, region ids and byte progress return the same fields on both platforms', () => {
   for (const key of ['availableBytes', 'totalBytes', 'availableGB', 'regionIds', 'regions', 'complete',
-    'completedBytes', 'completedMB']) {
+    'completedBytes', 'completedMB', 'styleIndex', 'styleCount', 'styleUrl']) {
     assert.match(android, new RegExp('"' + key + '"'), 'Android missing ' + key);
     assert.match(ios, new RegExp('"' + key + '"'), 'iOS missing ' + key);
   }
-  assert.equal((android.match(/progress\.getCompletedResourceSize\(\)\)/g) || []).length, 2);
+  assert.equal((android.match(/progress\.getCompletedResourceSize\(\)[,)]/g) || []).length, 2);
   assert.equal((ios.match(/completedBytes: Int64\(progress\.completedResourceSize\)/g) || []).length, 2);
 });
