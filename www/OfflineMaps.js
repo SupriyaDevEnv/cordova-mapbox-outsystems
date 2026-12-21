@@ -106,6 +106,36 @@ function selectMarkers(list, polygon) {
   return Array.from(rows.values());
 }
 
+// For a convex selection, each edge bounds how far a north-up viewport can
+// reach from the center. Native code evaluates these limits at layout time.
+// A bounding box alone would still leave empty triangles on rotated downloads.
+function coverageFit(polygon) {
+  if (polygon.coordinates.length !== 1) return null;
+  const points = polygon.coordinates[0].map(([lng,lat]) =>
+    [lng/360, Math.asinh(Math.tan(lat*Math.PI/180))/(2*Math.PI)]);
+  const last = points[points.length-1];
+  if (last && last[0] === points[0][0] && last[1] === points[0][1]) points.pop();
+  if (points.length < 3) return null;
+  const x = points.reduce((sum,p) => sum+p[0],0)/points.length;
+  const y = points.reduce((sum,p) => sum+p[1],0)/points.length;
+  const edges = [];
+  let winding = 0;
+  for (let i=0; i<points.length; ++i) {
+    const a = points[i], b = points[(i+1)%points.length], c = points[(i+2)%points.length];
+    const dx = b[0]-a[0], dy = b[1]-a[1];
+    if (!dx && !dy) continue;
+    const turn = dx*(c[1]-b[1])-dy*(c[0]-b[0]);
+    if (Math.abs(turn) > 1e-19) {
+      if (winding && winding*turn < 0) return null;
+      winding = Math.sign(turn);
+    }
+    const distance = Math.abs(dx*(y-a[1])-dy*(x-a[0]));
+    if (!distance) return null;
+    edges.push([Math.abs(dy)/distance, Math.abs(dx)/distance]);
+  }
+  return winding ? {longitude:x*360,latitude:Math.atan(Math.sinh(2*Math.PI*y))*180/Math.PI,edges} : null;
+}
+
 module.exports = function install(api, call, generation, cancelThumbnail, cache = imageStore(), forget = () => {}) {
   const base = Object.assign({}, api);
   let config, job, listener, offline = false;
@@ -393,6 +423,10 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
     const union = new Map();
     for (const snapshot of available) for (const m of snapshot.markers) union.set(m.Id, m);
     if (union.size > 10000) throw 'MAPBOX_TOO_MANY_MARKERS';
+    if (options.zoom == null && options.latitude == null && options.longitude == null && options.fitMode !== 'contain') {
+      const fit = coverageFit(snapshots[ids.indexOf(options.regionId)].polygon);
+      if (fit) Object.assign(options, {latitude:fit.latitude, longitude:fit.longitude, offlineFitEdges:fit.edges});
+    }
     const opening = openOffline(Object.assign({}, options, {offlineCoverage:available.map(s => s.polygon)}));
     const session = generation();
     const result = await opening;

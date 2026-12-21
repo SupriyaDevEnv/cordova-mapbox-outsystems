@@ -410,6 +410,32 @@ function splitMarkerBatches(markers, base) {
   return batches;
 }
 
+// The HTML header stays outside the native map. Floating controls and the
+// bottom sheet stay over it. Explicit inline rectangles always take priority.
+function offlineViewport(options) {
+  var result = Object.assign({}, options, { behindWebView: true });
+  if (options.inline !== undefined || typeof window === 'undefined' ||
+      !window.document || typeof window.document.querySelectorAll !== 'function') return result;
+  var width = window.innerWidth, height = window.innerHeight;
+  if (!(width > 0 && height > 0)) return result;
+  var selectors = ['[data-mapbox-header]', '.header', 'header', '[data-mapbox-map]', '.map-area'];
+  for (var selector of selectors) {
+    var elements = window.document.querySelectorAll(selector);
+    for (var i = elements.length - 1; i >= 0; i--) {
+      var rect = elements[i].getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < width &&
+            rect.bottom > 0 && rect.top < height)) continue;
+      var top = selector === '.map-area' || selector === '[data-mapbox-map]' ? rect.top : rect.bottom;
+      if (top < 0 || top >= height) continue;
+      var scale = window.devicePixelRatio || 1;
+      var y = Math.round(top * scale);
+      return Object.assign(result, { inline: true, x: 0, y: y, width: Math.round(width * scale),
+        height: Math.max(1, Math.round(height * scale) - y) });
+    }
+  }
+  return result;
+}
+
 // Shared start-up for initialize and initializeOffline.
 function startMap(action, options) {
   options = options || {};
@@ -503,7 +529,7 @@ var api = {
     if (!options || typeof options.regionId !== 'string' || !options.regionId.trim()) {
       return Promise.reject('MAPBOX_REGION_ID_REQUIRED');
     }
-    return startMap('initializeOffline', Object.assign({}, options, { behindWebView: true }));
+    return startMap('initializeOffline', offlineViewport(options));
   },
 
   ping: function () {

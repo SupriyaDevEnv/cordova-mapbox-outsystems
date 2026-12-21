@@ -711,6 +711,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             ])
         }
 
+        mapView.superview?.layoutIfNeeded()
+        mapView.layoutIfNeeded()
         self.showDownloadedRegion(regionId: regionId, options: options, command: command)
     }
 
@@ -3175,6 +3177,18 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 south: box.south, west: box.west, north: box.north, east: box.east,
                 viewWidth: Double(size.width), viewHeight: Double(size.height)
             )
+            if activeOfflineRegionStore != nil && options["fitMode"] as? String != "contain" {
+                let width = Double(size.width), height = Double(size.height)
+                let spanX = (box.east - box.west) / 360
+                let north = asinh(tan(box.north * Double.pi / 180))
+                let south = asinh(tan(box.south * Double.pi / 180))
+                let spanY = abs(north - south) / (2 * Double.pi)
+                var scale = max(width / spanX, height / spanY)
+                for edge in options["offlineFitEdges"] as? [[Double]] ?? [] where edge.count == 2 {
+                    scale = max(scale, (width * edge[0] + height * edge[1]) / 2)
+                }
+                if scale.isFinite && scale > 0 { zoom = log2(scale * 1.01 / 512) }
+            }
         }
         zoom = Swift.max(minZoom, Swift.min(maxZoom, zoom))
 
@@ -3192,7 +3206,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
 
         mapView.mapboxMap.setCamera(to: CameraOptions(
             center: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
-            zoom: zoom
+            zoom: zoom, bearing: 0, pitch: 0
         ))
         self.loadReadyStyle(styleURI, status: nil, command: command)
     }
@@ -4949,20 +4963,74 @@ private final class OfflineCoverageView: UIView {
     weak var map: MapView?
     var polygons: [Polygon] = []
 
+    private struct XY {
+        let x: Double
+        let y: Double
+
+        init(_ x: Double, _ y: Double) { self.x = x; self.y = y }
+
+        init(_ position: CLLocationCoordinate2D, anchor: Double) {
+            let u = position.longitude / 360
+            x = u + (anchor - u).rounded()
+            let latitude = min(85.0511, max(-85.0511, position.latitude))
+            y = (1 - asinh(tan(latitude * Double.pi / 180)) / Double.pi) / 2
+        }
+
+        var coordinate: CLLocationCoordinate2D {
+            let lon = x * 360
+            return CLLocationCoordinate2D(latitude: atan(sinh(Double.pi * (1 - 2*y))) * 180 / Double.pi,
+                                          longitude: lon - 360 * floor((lon + 180) / 360))
+        }
+    }
+
+    // Intersect with the camera footprint before projecting to screen coordinates.
+    private func clip(_ input: [XY], frame: [XY]) -> [XY] {
+        var ring = input
+        for i in frame.indices {
+            guard var last = ring.last else { return [] }
+            let a = frame[i], b = frame[(i + 1) % frame.count]
+            func side(_ p: XY) -> Double {
+                (b.x - a.x)*(p.y - a.y) - (b.y - a.y)*(p.x - a.x)
+            }
+            var before = side(last)
+            var output: [XY] = []
+            for current in ring {
+                let after = side(current)
+                if (before < 0) != (after < 0) {
+                    let t = before / (before - after)
+                    output.append(XY(last.x + t*(current.x - last.x), last.y + t*(current.y - last.y)))
+                }
+                if after >= 0 { output.append(current) }
+                last = current
+                before = after
+            }
+            ring = output
+        }
+        return ring
+    }
+
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.setFillColor(UIColor.white.cgColor)
         context.fill(bounds)
-        guard let map = map else { return }
+        guard let map = map, bounds.width > 1, bounds.height > 1 else { return }
+        let anchor = map.cameraState.center.longitude / 360
+        let w = bounds.width - 0.1, h = bounds.height - 0.1
+        let corners = [CGPoint(x: 0.1, y: 0.1), CGPoint(x: w, y: 0.1),
+                       CGPoint(x: w, y: h), CGPoint(x: 0.1, y: h)]
+        let footprint = corners.map { XY(map.mapboxMap.coordinate(for: $0), anchor: anchor) }
         context.setBlendMode(.clear)
         // Each independent clear adds coverage without cancelling overlapping regions.
         for polygon in polygons {
             let path = CGMutablePath()
             var valid = true
             for ring in polygon.coordinates {
-                for (index, coordinate) in ring.enumerated() {
-                    let p = map.mapboxMap.point(for: coordinate)
-                    guard p.x.isFinite, p.y.isFinite else { valid = false; break }
+                guard let first = ring.first else { continue }
+                let origin = XY(first, anchor: anchor).x
+                let projected = ring.map { XY($0, anchor: origin) }
+                for (index, point) in clip(projected, frame: footprint).enumerated() {
+                    let p = map.mapboxMap.point(for: point.coordinate)
+                    guard p.x.isFinite, p.y.isFinite, !(p.x == -1 && p.y == -1) else { valid = false; break }
                     if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
                 }
                 path.closeSubpath()

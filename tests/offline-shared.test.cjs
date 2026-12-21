@@ -259,3 +259,37 @@ test('native startup and region downloads reuse complete undated packs', () => {
     assert.ok(!source.includes('"style-start"'));
   }
 });
+
+test('offline viewport starts below the visible header at native density and respects manual sizing', async () => {
+  const header = {getBoundingClientRect: () => ({top:0,bottom:95.5,left:0,right:400,width:400,height:95.5})};
+  let sent;
+  const context = {module:{}, window:{innerWidth:400,innerHeight:850,devicePixelRatio:3,
+    document:{querySelectorAll: selector=>selector==='[data-mapbox-header]' ? [header] : []}},
+    require:()=> (ok, fail, service, action, args) => { sent=args[0]; ok({}); }};
+  vm.runInNewContext(fs.readFileSync('www/MapboxPlugin.js','utf8'),context);
+  await context.module.exports.initializeOffline({regionId:'r'});
+  assert.deepEqual([sent.inline,sent.x,sent.y,sent.width,sent.height],[true,0,287,1200,2263]);
+  await context.module.exports.initializeOffline({regionId:'r',inline:true,y:45,width:120,height:240});
+  assert.deepEqual([sent.y,sent.width,sent.height],[45,120,240]);
+});
+
+test('default fill fits portrait corners inside a rotated trapezoid and preserves explicit zoom', async () => {
+  const {api,calls} = await setup();
+  const ring = [[0,2],[2,1],[1,-2],[-2,0],[0,2]];
+  await api.downloadOfflineRegion({regionId:'r', polygon:{type:'Polygon',coordinates:[ring]}});
+  await api.initializeOffline({regionId:'r'});
+  const opts = calls.at(-1);
+  const scale = Math.max(...opts.offlineFitEdges.map(([x,y])=>(400*x+800*y)/2))*1.01;
+  const merc = lat => Math.asinh(Math.tan(lat*Math.PI/180))/(2*Math.PI);
+  const corners = [];
+  for (const dx of [-200,200]) for (const dy of [-400,400]) {
+    corners.push({Id:corners.length,Longitude:opts.longitude+360*dx/scale,
+      Latitude:Math.atan(Math.sinh((merc(opts.latitude)+dy/scale)*2*Math.PI))*180/Math.PI});
+  }
+  const inside = await api.getMarkersInArea({markers:corners,polygon:opts.offlineCoverage[0]});
+  assert.equal(inside.totalMarkers,4);
+  for (const override of [{zoom:13},{fitMode:'contain'}]) {
+    await api.initializeOffline({regionId:'r',...override});
+    assert.equal(calls.at(-1).offlineFitEdges,undefined);
+  }
+});

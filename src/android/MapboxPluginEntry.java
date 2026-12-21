@@ -1014,6 +1014,38 @@ if (gestures != null) {
 
     private Cancelable coverageSubscription;
 
+    // Clip in Mercator space before calling pixelForCoordinate. Offscreen
+    // vertices can otherwise collapse into a single invalid screen point.
+    private static double[] coveragePoint(Point p, double anchor) {
+        double x = p.longitude() / 360;
+        return new double[]{x + Math.rint(anchor - x), mercatorY(p.latitude())};
+    }
+
+    private static double side(double[] a, double[] b, double[] p) {
+        return (b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0]);
+    }
+
+    private static List<double[]> clipCoverage(List<double[]> ring, double[][] frame) {
+        for (int i = 0; i < 4 && !ring.isEmpty(); i++) {
+            double[] a = frame[i], b = frame[(i+1)%4];
+            List<double[]> output = new ArrayList<>();
+            double[] last = ring.get(ring.size()-1);
+            double before = side(a, b, last);
+            for (double[] current : ring) {
+                double after = side(a, b, current);
+                if ((before < 0) != (after < 0)) {
+                    double t = before / (before-after);
+                    output.add(new double[]{last[0]+t*(current[0]-last[0]), last[1]+t*(current[1]-last[1])});
+                }
+                if (after >= 0) output.add(current);
+                before = after;
+                last = current;
+            }
+            ring = output;
+        }
+        return ring;
+    }
+
     private void installOfflineCoverage(MapView target, JSONArray polygons) throws JSONException {
         if (polygons == null) return; // Legacy single-style session.
         if (polygons.length() == 0 || polygons.length() > MAX_OFFLINE_REGIONS)
@@ -1024,6 +1056,14 @@ if (gestures != null) {
         }
         View mask = new View(target.getContext()) {
             @Override protected void onDraw(android.graphics.Canvas canvas) {
+                if (getWidth() < 2 || getHeight() < 2) return;
+                double w = getWidth() - 0.1, h = getHeight() - 0.1;
+                double anchor = target.getMapboxMap().getCameraState().getCenter().longitude()/360;
+                double[][] frame = new double[4][];
+                for (int i = 0; i < 4; i++) {
+                    ScreenCoordinate corner = new ScreenCoordinate(i == 1 || i == 2 ? w : 0.1, i >= 2 ? h : 0.1);
+                    frame[i] = coveragePoint(target.getMapboxMap().coordinateForPixel(corner), anchor);
+                }
                 int checkpoint = canvas.save();
                 // Subtract each polygon separately. Overlapping downloads stay transparent.
                 for (Polygon polygon : coverage) {
@@ -1032,10 +1072,16 @@ if (gestures != null) {
                     boolean valid = true;
                     for (List<Point> ring : polygon.coordinates()) {
                         boolean first = true;
-                        for (Point coordinate : ring) {
+                        List<double[]> projected = new ArrayList<>();
+                        double origin = coveragePoint(ring.get(0), anchor)[0];
+                        for (Point coordinate : ring) projected.add(coveragePoint(coordinate, origin));
+                        for (double[] point : clipCoverage(projected, frame)) {
+                            double lon = point[0] * 360;
+                            double lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * point[1]))));
+                            Point coordinate = Point.fromLngLat(lon - 360 * Math.floor((lon+180)/360), lat);
                             ScreenCoordinate pixel = target.getMapboxMap().pixelForCoordinate(coordinate);
                             float x = (float) pixel.getX(), y = (float) pixel.getY();
-                            if (!Float.isFinite(x) || !Float.isFinite(y)) { valid = false; break; }
+                            if (!Float.isFinite(x) || !Float.isFinite(y) || (x == -1 && y == -1)) { valid = false; break; }
                             if (first) path.moveTo(x, y); else path.lineTo(x, y);
                             first = false;
                         }
@@ -1196,7 +1242,34 @@ gestures.addOnMoveListener(moveGestureListener);
 
             addBehindWebView(rootView);
 
-            showDownloadedRegion(regionId, options, callback);
+            final MapView opening = mapView;
+            final long generation = sessionGeneration;
+            if (opening.getWidth() > 0 && opening.getHeight() > 0) {
+                showDownloadedRegion(regionId, options, callback);
+                return;
+            }
+            class AwaitLayout implements View.OnLayoutChangeListener, Runnable {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                                                     int oldL, int oldT, int oldR, int oldB) {
+                    if (r <= l || b <= t) return;
+                    styleHandler.removeCallbacks(this);
+                    v.removeOnLayoutChangeListener(this);
+                    if (mapView == opening && generation == sessionGeneration)
+                        showDownloadedRegion(regionId, options, callback);
+                }
+
+                @Override public void run() {
+                    opening.removeOnLayoutChangeListener(this);
+                    if (mapView == opening && generation == sessionGeneration) {
+                        callback.error("MAPBOX_OFFLINE_LAYOUT_TIMEOUT");
+                        closeInternal();
+                    }
+                }
+            }
+            AwaitLayout layout = new AwaitLayout();
+            opening.addOnLayoutChangeListener(layout);
+            styleHandler.postDelayed(layout, 10000L);
+            opening.requestLayout();
         } catch (Throwable e) {
             callback.error(sanitizeError("MAPBOX_OFFLINE_MAP_INIT_FAILED", e));
             closeInternal();
@@ -3200,6 +3273,18 @@ gestures.addOnMoveListener(moveGestureListener);
             double height = (mapView.getHeight() > 0 ? mapView.getHeight()
                 : cordova.getActivity().getResources().getDisplayMetrics().heightPixels) / density;
             zoom = fitZoom(box, width, height);
+            if (offlineSession && !"contain".equals(options.optString("fitMode"))) {
+                double spanX = (box[2] - box[0]) / 360;
+                double spanY = Math.abs(mercatorY(box[1]) - mercatorY(box[3]));
+                double scale = Math.max(width / spanX, height / spanY);
+                JSONArray edges = options.optJSONArray("offlineFitEdges");
+                for (int i = 0; edges != null && i < edges.length(); ++i) {
+                    JSONArray edge = edges.optJSONArray(i);
+                    if (edge != null) scale = Math.max(scale,
+                        (width * edge.optDouble(0,0) + height * edge.optDouble(1,0)) / 2);
+                }
+                if (Double.isFinite(scale) && scale > 0) zoom = Math.log(scale * 1.01 / 512) / Math.log(2);
+            }
         }
         zoom = clamp(zoom, minZoom, maxZoom);
 
@@ -3221,6 +3306,8 @@ gestures.addOnMoveListener(moveGestureListener);
         mapView.getMapboxMap().setCamera(new CameraOptions.Builder()
             .center(Point.fromLngLat(longitude, latitude))
             .zoom(zoom)
+            .bearing(0.0)
+            .pitch(0.0)
             .build());
 
         loadReadyStyle(styleUrl, null, callback);
