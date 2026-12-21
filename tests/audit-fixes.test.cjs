@@ -111,7 +111,10 @@ test('path visibility redraws stored segments and clear resets segments on both 
     [android, 'private void loadPath(', 'private void clearPaths('],
     [ios, 'func loadPath(command:', '@objc(clearPaths:']
   ]) {
-    assert.match(between(source, start, end), /pathSegments\.(clear|removeAll)\(\)/);
+    const method = between(source, start, end);
+    assert.match(method, start.includes('loadPath')
+      ? /(?:pathSegments\.(?:clear|removeAll)\(\)|pathSegments\s*=)/
+      : /pathSegments\.(clear|removeAll)\(\)/);
   }
 });
 

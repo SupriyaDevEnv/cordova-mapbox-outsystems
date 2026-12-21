@@ -5538,18 +5538,10 @@ private boolean addMarkerInternal(
                 return;
             }
 
-            pathGradientColors = gradientColors;
-            pathLineColor = lineColor;
-            pathLineWidth = (float) lineWidth;
-            pathLineOpacity = (float) lineOpacity;
-            isPathVisible = true;
-
             // Keep each valid point's original index so segment ranges still line up
             // when invalid points are skipped.
             List<Point> validPoints = new ArrayList<>();
             List<Integer> validIndexes = new ArrayList<>();
-            // A loaded path replaces any live segment.
-            if (currentSegment != null) currentSegment.clear();
             for (int i = 0; i < pointsArray.length(); i++) {
                 JSONObject pointObj = pointsArray.optJSONObject(i);
                 if (pointObj == null) continue;
@@ -5567,11 +5559,8 @@ private boolean addMarkerInternal(
                 return;
             }
 
-            pathPoints.clear();
-            pathPoints.addAll(validPoints);
-
             // Optional segments keep the pause gaps; without them the path is one line.
-            pathSegments.clear();
+            List<List<Point>> nextSegments = new ArrayList<>();
             JSONArray segmentsArray = options.optJSONArray("segments");
             if (segmentsArray != null) {
                 int segmentLimit = Math.min(segmentsArray.length(), MAX_PATH_SEGMENTS);
@@ -5589,18 +5578,30 @@ private boolean addMarkerInternal(
                         }
                     }
                     if (!part.isEmpty()) {
-                        pathSegments.add(part);
+                        nextSegments.add(part);
                     }
                 }
             }
-            if (pathSegments.isEmpty()) {
-                pathSegments.add(new ArrayList<>(validPoints));
+            if (nextSegments.isEmpty()) {
+                nextSegments.add(new ArrayList<>(validPoints));
             }
 
             if (!ensureLineAnnotationManager()) {
                 callback.error("MAPBOX_PATH_LAYER_UNAVAILABLE");
                 return;
             }
+
+            pathGradientColors = gradientColors;
+            pathLineColor = lineColor;
+            pathLineWidth = (float) lineWidth;
+            pathLineOpacity = (float) lineOpacity;
+            isPathVisible = true;
+            pathPoints.clear();
+            pathPoints.addAll(validPoints);
+            pathSegments.clear();
+            pathSegments.addAll(nextSegments);
+            // A loaded path replaces any live segment.
+            if (currentSegment != null) currentSegment.clear();
 
             // Clear any existing path annotations
             for (PolylineAnnotation ann : pathAnnotations) {
