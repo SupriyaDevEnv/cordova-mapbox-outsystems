@@ -49,6 +49,15 @@ jobs:
         run: |
           swiftc src/ios/LocationJitterFilter.swift tests/location-filter-main.swift -o "$RUNNER_TEMP/location-filter-tests"
           "$RUNNER_TEMP/location-filter-tests"
+      - name: Run the Android track gradient checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/track-gradient-java"
+          javac -d "$RUNNER_TEMP/track-gradient-java" src/android/LocationJitterFilter.java src/android/TrackGradient.java tests/TrackGradientTest.java
+          java -cp "$RUNNER_TEMP/track-gradient-java" com.outsystems.mapbox.TrackGradientTest
+      - name: Run the iOS track gradient checks
+        run: |
+          swiftc src/ios/LocationJitterFilter.swift src/ios/TrackGradient.swift tests/track-gradient-main.swift -o "$RUNNER_TEMP/track-gradient-tests"
+          "$RUNNER_TEMP/track-gradient-tests"
       - name: Regress Android GPS filter wiring (dot, path segments, profiles)
         run: python3 tests/test-location-filter-wiring.py
       - name: Regress empty-path native crash
