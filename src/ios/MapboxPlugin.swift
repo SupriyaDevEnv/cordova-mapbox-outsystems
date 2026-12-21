@@ -1305,6 +1305,16 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard self.markers[id] != nil || self.markers.count < self.maxMarkers,
                   id.utf8.count <= 256 else { self.sendError("MAPBOX_MARKER_LIMIT_EXCEEDED", command); return }
             let isFind = options["isFind"] as? Bool ?? false
+            if let rawBadge = options["badge"], !(rawBadge is NSNull) {
+                guard let badge = self.badgeOption(rawBadge) else {
+                    self.sendError("MAPBOX_INVALID_BADGE", command)
+                    return
+                }
+                self.addMarkerInternal(id: id, latitude: latitude, longitude: longitude,
+                                       style: MarkerStyle(color: badge.fill, isFind: false, imageUrl: nil, badge: badge))
+                self.sendSuccess(["id": id], command)
+                return
+            }
             guard let style = self.markerStyle(isFind: isFind, pinColor: options["pinColor"], imageUrl: options["imageUrl"], pinStyle: options["pinStyle"], isOnline: options["isOnline"] as? Bool ?? true, isPublic: options["isPublic"] as? Bool ?? true, findGiven: (options["isFind"] as? Bool) != nil) else {
                 self.sendError(self.markerImageNotAllowed, command)
                 return
@@ -3504,16 +3514,26 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         // is still accepted from older screens but no longer selects a different pin.
         // Private markers (isPublic: false) show a lock tile instead of their image.
         // Plain location pins (no isFind) and offline markers without an image show the classic red pin.
-        marker.image = !style.isPublic
-            ? markerIcons.lockedPin(color: style.color, isFind: style.isFind)
-            : style.classicPin
-            ? markerIcons.offlinePin(color: style.color)
-            : markerIcons.pin(color: style.color, isFind: style.isFind, source: style.imageUrl)
-        marker.iconAnchor = .bottom
+        if let badge = style.badge {
+            // Badges sit centred on their point, like a track's start or end dot.
+            marker.image = markerIcons.badge(text: badge.text, fill: badge.fill,
+                                             textColor: badge.textColor, border: badge.border)
+            marker.iconAnchor = .center
+        } else {
+            marker.image = !style.isPublic
+                ? markerIcons.lockedPin(color: style.color, isFind: style.isFind)
+                : style.classicPin
+                ? markerIcons.offlinePin(color: style.color)
+                : markerIcons.pin(color: style.color, isFind: style.isFind, source: style.imageUrl)
+            marker.iconAnchor = .bottom
+        }
         marker.iconSize = 0.5
         let generation = sessionGeneration
         let annotationId = marker.id
+        let isBadge = style.badge != nil
         marker.tapHandler = { [weak self, id] context in
+            // Badges are labels: the tap belongs to the map underneath.
+            if isBadge { return false }
             guard let self = self, self.sessionGeneration == generation,
                   self.markers[id]?.id == annotationId else { return true }
             let now = ProcessInfo.processInfo.systemUptime
@@ -4613,7 +4633,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let markerWidth: CGFloat = 44
         let markerHeight: CGFloat = 48
 
-        for (id, marker) in markers {
+        for (id, marker) in markers where markerStyles[id]?.badge == nil {
             let coordinate = marker.point.coordinates
             let markerPoint = mapView.mapboxMap.point(for: coordinate)
             let markerRect = CGRect(
@@ -4710,6 +4730,28 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let description = error.localizedDescription
         return description.range(of: "^MAPBOX_[A-Z0-9_]+$", options: .regularExpression) != nil
             ? description : fallback
+    }
+
+    /// The badge of addMarker, or nil when it is not valid.
+    private func badgeOption(_ value: Any) -> MarkerBadge? {
+        guard let badge = value as? [String: Any],
+              let rawText = badge["text"] as? String else { return nil }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Count UTF-16 units, as Java's String.length() does, so both platforms accept the same text.
+        guard !text.isEmpty, text.utf16.count <= MarkerIcons.badgeMaxText else { return nil }
+        // At most two lines, split by one "\n".
+        guard !text.unicodeScalars.contains("\r"),
+              text.unicodeScalars.filter({ $0 == "\n" }).count <= 1 else { return nil }
+        func color(_ key: String, _ fallback: UIColor) -> UIColor? {
+            guard let raw = badge[key], !(raw is NSNull) else { return fallback }
+            guard let argb = argbColor(raw) else { return nil }
+            return UIColor(red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
+                           blue: CGFloat(argb & 0xFF) / 255, alpha: CGFloat((argb >> 24) & 0xFF) / 255)
+        }
+        guard let fill = color("backgroundColor", MarkerIcons.badgeDefaultFill),
+              let textColor = color("textColor", MarkerIcons.badgeDefaultText),
+              let border = color("borderColor", MarkerIcons.badgeDefaultBorder) else { return nil }
+        return MarkerBadge(text: text, fill: fill, textColor: textColor, border: border)
     }
 
     private func colorOption(_ value: Any?, defaultColor: UIColor) -> UIColor {
@@ -4863,4 +4905,13 @@ private struct MarkerStyle {
     var isPublic = true
     /// Drawn as the classic red teardrop (offline or plain location pin without an image).
     var classicPin = false
+    /// Set for a badge marker: a round label that taps pass through.
+    var badge: MarkerBadge?
+}
+
+private struct MarkerBadge {
+    let text: String
+    let fill: UIColor
+    let textColor: UIColor
+    let border: UIColor
 }

@@ -123,6 +123,67 @@ final class MarkerIcons: NSObject, URLSessionDataDelegate {
         return .init(image: drawn, name: name)
     }
 
+    static let badgeSize: CGFloat = 72
+    static let badgeMaxText = 12
+    static let badgeDefaultFill = UIColor(red: 31 / 255, green: 31 / 255, blue: 31 / 255, alpha: 1)
+    static let badgeDefaultText = UIColor.white
+    static let badgeDefaultBorder = UIColor.white
+    private static let badgeRadius: CGFloat = 32
+    private static let badgeBorder: CGFloat = 4
+    private static let badgeTextWidth: CGFloat = 46
+    private static let badgeTextMax: CGFloat = 19
+    private static let badgeTextMin: CGFloat = 8
+
+    /// A round, centred badge with short text, such as START or END on a track. Drawn on a
+    /// badgeSize square and shown at icon size 0.5 like the pins, so it is 36x36 pt.
+    func badge(text: String, fill: UIColor, textColor: UIColor, border: UIColor) -> PointAnnotation.Image {
+        let digest = SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let name = "marker-badge-\(Self.colorKey(fill))-\(Self.colorKey(textColor))-\(Self.colorKey(border))-\(digest)"
+        if let cached = pins.object(forKey: name as NSString) {
+            return .init(image: cached, name: name)
+        }
+        let drawn = Self.drawBadge(text: text, fill: fill, textColor: textColor, border: border)
+        pins.setObject(drawn, forKey: name as NSString)
+        return .init(image: drawn, name: name)
+    }
+
+    private static func drawBadge(text: String, fill: UIColor, textColor: UIColor, border: UIColor) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let side = badgeSize
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            let centre = side / 2
+            func circle(_ radius: CGFloat, dy: CGFloat = 0) -> UIBezierPath {
+                UIBezierPath(ovalIn: CGRect(x: centre - radius, y: centre - radius + dy,
+                                            width: radius * 2, height: radius * 2))
+            }
+            UIColor.black.withAlphaComponent(0.196).setFill()
+            circle(badgeRadius + 0.5, dy: 1.5).fill()
+            border.setFill()
+            circle(badgeRadius).fill()
+            fill.setFill()
+            circle(badgeRadius - badgeBorder).fill()
+
+            // One or two lines ("\n" splits), shrunk until the widest fits inside the circle.
+            let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            var size = lines.count > 1 ? badgeTextMax - 4 : badgeTextMax
+            func attributes(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
+                [.font: UIFont.boldSystemFont(ofSize: size), .foregroundColor: textColor]
+            }
+            func widest(_ size: CGFloat) -> CGFloat {
+                lines.map { ($0 as NSString).size(withAttributes: attributes(size)).width }.max() ?? 0
+            }
+            while size > badgeTextMin && widest(size) > badgeTextWidth { size -= 0.5 }
+            let lineHeight = size * 1.1
+            for (index, line) in lines.enumerated() {
+                let measured = (line as NSString).size(withAttributes: attributes(size))
+                let middle = centre + (CGFloat(index) - CGFloat(lines.count - 1) / 2) * lineHeight
+                (line as NSString).draw(at: CGPoint(x: centre - measured.width / 2, y: middle - measured.height / 2),
+                                        withAttributes: attributes(size))
+            }
+        }
+    }
+
     /// Loads an allowed image source off the main thread; `completion` runs on a background queue.
     func load(_ source: String, hosts: String, wifiOnly: Bool = false, completion: @escaping (UIImage?) -> Void) {
         if source.hasPrefix("data:") {

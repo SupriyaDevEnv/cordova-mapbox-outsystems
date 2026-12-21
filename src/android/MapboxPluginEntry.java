@@ -3751,6 +3751,11 @@ gestures.addOnMoveListener(moveGestureListener);
         markerTapListener = annotation -> {
             if (generation != sessionGeneration || mapView == null) return true;
             String markerId = markerRecordIds.get(annotation.getId());
+            MarkerStyle tapped = markerId == null ? null : markerStylesByRecordId.get(markerId);
+            if (tapped != null && tapped.badge != null) {
+                // Badges are labels: the tap belongs to the map underneath.
+                return false;
+            }
             if (markerId == null || markerClickCallback == null) {
                 return true;
             }
@@ -4114,6 +4119,10 @@ gestures.addOnMoveListener(moveGestureListener);
         double nearestDistance = Double.MAX_VALUE;
 
         for (Map.Entry<String, Point> entry : markerPointsByRecordId.entrySet()) {
+            MarkerStyle entryStyle = markerStylesByRecordId.get(entry.getKey());
+            if (entryStyle != null && entryStyle.badge != null) {
+                continue;   // badges never take taps
+            }
             ScreenCoordinate tip = mapView.getMapboxMap().pixelForCoordinate(entry.getValue());
             double dx = tap.getX() - tip.getX();
             double dy = tap.getY() - tip.getY();
@@ -4175,6 +4184,15 @@ gestures.addOnMoveListener(moveGestureListener);
             if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
                 callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
+            }
+
+            if (options.has("badge") && !options.isNull("badge")) {
+                MarkerStyle.Badge badge = readBadge(options.optJSONObject("badge"));
+                if (badge == null) {
+                    callback.error("MAPBOX_INVALID_BADGE");
+                    return;
+                }
+                style = MarkerStyle.badge(badge);
             }
 
             if (style == null) {
@@ -4330,6 +4348,15 @@ private boolean addMarkerInternal(
 
     private PointAnnotationOptions markerOptions(Point point, MarkerStyle style) {
         float density = cordova.getActivity().getResources().getDisplayMetrics().density;
+        if (style.badge != null) {
+            // Badges sit centred on their point, like a track's start or end dot.
+            MarkerStyle.Badge badge = style.badge;
+            return new PointAnnotationOptions()
+                .withPoint(point)
+                .withIconImage(markerIcons.badge(badge.text, badge.fill, badge.textColor, badge.border, density))
+                .withIconAnchor(IconAnchor.CENTER)
+                .withIconSize(MarkerIcons.ICON_SIZE);
+        }
         return new PointAnnotationOptions()
             .withPoint(point)
             // Every marker uses the Find (square) / Waypoint (circle) design; pinStyle "photo"
@@ -4402,6 +4429,32 @@ private boolean addMarkerInternal(
 
     private String allowedMarkerImageHosts() {
         return preferences.getString("MAPBOX_ALLOWED_MARKER_IMAGE_HOSTS", "");
+    }
+
+    /** The badge of addMarker, or null when it is not valid. */
+    private static MarkerStyle.Badge readBadge(JSONObject badge) {
+        if (badge == null) return null;
+        Object rawText = badge.opt("text");
+        if (!(rawText instanceof String)) return null;
+        String text = ((String) rawText).trim();
+        if (text.isEmpty() || text.length() > MarkerIcons.BADGE_MAX_TEXT) return null;
+        // At most two lines, split by one "\n".
+        if (text.indexOf('\r') >= 0 || text.indexOf('\n') != text.lastIndexOf('\n')) return null;
+        Integer fill = badgeColor(badge, "backgroundColor", MarkerIcons.BADGE_DEFAULT_FILL);
+        Integer textColor = badgeColor(badge, "textColor", MarkerIcons.BADGE_DEFAULT_TEXT);
+        Integer border = badgeColor(badge, "borderColor", MarkerIcons.BADGE_DEFAULT_BORDER);
+        if (fill == null || textColor == null || border == null) return null;
+        return new MarkerStyle.Badge(text, fill, textColor, border);
+    }
+
+    /** The colour under {@code key}, {@code fallback} when absent, or null when it is not a colour. */
+    private static Integer badgeColor(JSONObject badge, String key, int fallback) {
+        if (!badge.has(key) || badge.isNull(key)) return fallback;
+        Object raw = badge.opt(key);
+        if (!(raw instanceof String)) return null;
+        int parsed = MarkerIcons.parseColor((String) raw, 0);
+        if (parsed == 0 && MarkerIcons.parseColor((String) raw, 1) == 1) return null;
+        return parsed;
     }
 
     // Markers show a plain pin until their image arrives; one download serves every marker using it.
@@ -4510,6 +4563,26 @@ private boolean addMarkerInternal(
         final boolean isPublic;
         /** Drawn as the classic red teardrop (offline or plain location pin without an image). */
         final boolean classicPin;
+        /** Set for a badge marker: a round label that taps pass through. */
+        final Badge badge;
+
+        static final class Badge {
+            final String text;
+            final int fill;
+            final int textColor;
+            final int border;
+
+            Badge(String text, int fill, int textColor, int border) {
+                this.text = text;
+                this.fill = fill;
+                this.textColor = textColor;
+                this.border = border;
+            }
+        }
+
+        static MarkerStyle badge(Badge badge) {
+            return new MarkerStyle(badge.fill, false, null, false, true, true, false, badge);
+        }
 
         MarkerStyle(int color, boolean isFind, String imageUrl) {
             this(color, isFind, imageUrl, false);
@@ -4529,6 +4602,11 @@ private boolean addMarkerInternal(
 
         MarkerStyle(int color, boolean isFind, String imageUrl, boolean photo, boolean isOnline, boolean isPublic,
                 boolean classicPin) {
+            this(color, isFind, imageUrl, photo, isOnline, isPublic, classicPin, null);
+        }
+
+        MarkerStyle(int color, boolean isFind, String imageUrl, boolean photo, boolean isOnline, boolean isPublic,
+                boolean classicPin, Badge badge) {
             this.color = color;
             this.isFind = isFind;
             this.imageUrl = imageUrl;
@@ -4536,6 +4614,7 @@ private boolean addMarkerInternal(
             this.isOnline = isOnline;
             this.isPublic = isPublic;
             this.classicPin = classicPin;
+            this.badge = badge;
         }
     }
 

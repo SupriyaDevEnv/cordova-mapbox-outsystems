@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **New:** `addMarker` accepts `badge: { text, backgroundColor, textColor, borderColor }` and draws a round, centred label (36 x 36 dp/pt) instead of a pin, for track START and END markers. Text is 1 to 12 characters with at most one line break and shrinks to fit. Badges never take taps; the tap reaches the map. Invalid badges reject with `MAPBOX_INVALID_BADGE`.
+
 - **New:** `loadPath` accepts `gradientColors`, 2 to 8 colours spread along the track by distance walked, like AllTrails' recorded tracks. Pause gaps stay gaps and the colour continues after them. Invalid lists reject with `MAPBOX_INVALID_GRADIENT`. Without `gradientColors` paths draw exactly as before.
 - **Changed:** path lines now have round ends and round joins on Android and iOS, so sharp turns no longer show spikes or notches.
 

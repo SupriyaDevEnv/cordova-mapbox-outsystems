@@ -446,12 +446,25 @@ function startMap(action, options) {
   });
 }
 
+// A badge marker: 1 to 12 characters of text (one line break allowed) and optional colours.
+function isBadge(badge) {
+  if (!badge || typeof badge !== 'object' || Array.isArray(badge)) return false;
+  if (typeof badge.text !== 'string') return false;
+  var text = badge.text.trim();
+  if (!text || text.length > 12 || /\r/.test(text) || text.split('\n').length > 2) return false;
+  return ['backgroundColor', 'textColor', 'borderColor'].every(function (key) {
+    return badge[key] == null || isColor(badge[key]);
+  });
+}
+
+function isColor(color) {
+  return typeof color === 'string' && /^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color.trim());
+}
+
 // 2 to 8 colours, each "#RRGGBB" or "#RRGGBBAA" (the "#" is optional), like lineColor.
 function isGradientColors(value) {
   return Array.isArray(value) && value.length >= 2 && value.length <= 8 &&
-    value.every(function (color) {
-      return typeof color === 'string' && /^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color.trim());
-    });
+    value.every(isColor);
 }
 
 var api = {
@@ -730,6 +743,9 @@ var api = {
 
   addMarker: function (options) {
     options = options || {};
+    if (options.badge != null && !isBadge(options.badge)) {
+      return Promise.reject('MAPBOX_INVALID_BADGE');
+    }
     if (options.id !== undefined && options.id !== null) forgetPendingMarkerImages([options.id]);
     // Find markers and URL-only markers take the original synchronous path unchanged.
     if (!hasBinaryFields([options], 'imageBinary', 'imageMimeType')) {

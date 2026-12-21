@@ -11,6 +11,7 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.util.Base64;
 import android.util.Log;
 import android.util.LruCache;
@@ -151,6 +152,21 @@ final class MarkerIcons {
         Bitmap cached = pins.get(key);
         if (cached == null) {
             cached = drawOfflinePin(color, density);
+            pins.put(key, cached);
+        }
+        return cached;
+    }
+
+    /**
+     * A round, centred badge with short text, such as START or END on a track. Drawn on a
+     * BADGE_SIZE square at the same half scale as the pins, so it shows 36x36 dp.
+     */
+    Bitmap badge(String text, int fill, int textColor, int border, float density) {
+        density = validDensity(density);
+        String key = "badge|" + density + "|" + fill + "|" + textColor + "|" + border + "|" + text;
+        Bitmap cached = pins.get(key);
+        if (cached == null) {
+            cached = drawBadge(text, fill, textColor, border, density);
             pins.put(key, cached);
         }
         return cached;
@@ -327,6 +343,61 @@ final class MarkerIcons {
         }
 
         return bitmap;
+    }
+
+    static final int BADGE_SIZE = 72;
+    static final int BADGE_MAX_TEXT = 12;
+    static final int BADGE_DEFAULT_FILL = 0xFF1F1F1F;
+    static final int BADGE_DEFAULT_TEXT = Color.WHITE;
+    static final int BADGE_DEFAULT_BORDER = Color.WHITE;
+    private static final float BADGE_RADIUS = 32.0f;
+    private static final float BADGE_BORDER = 4.0f;
+    private static final float BADGE_TEXT_WIDTH = 46.0f;
+    private static final float BADGE_TEXT_MAX = 19.0f;
+    private static final float BADGE_TEXT_MIN = 8.0f;
+
+    private static Bitmap drawBadge(String text, int fill, int textColor, int border, float density) {
+        float scale = density * RENDER_SCALE;
+        int side = Math.max(1, Math.round(BADGE_SIZE * scale));
+        Bitmap bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+        bitmap.setDensity(Bitmap.DENSITY_NONE);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.scale(scale, scale);
+        float centre = BADGE_SIZE / 2.0f;
+
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.argb(50, 0, 0, 0));
+        canvas.drawCircle(centre, centre + 1.5f, BADGE_RADIUS + 0.5f, paint);
+        paint.setColor(border);
+        canvas.drawCircle(centre, centre, BADGE_RADIUS, paint);
+        paint.setColor(fill);
+        canvas.drawCircle(centre, centre, BADGE_RADIUS - BADGE_BORDER, paint);
+
+        // One or two lines ("\n" splits), shrunk until the widest fits inside the circle.
+        String[] lines = text.split("\n", 2);
+        Paint label = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        label.setColor(textColor);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTextAlign(Paint.Align.CENTER);
+        float size = lines.length > 1 ? BADGE_TEXT_MAX - 4 : BADGE_TEXT_MAX;
+        label.setTextSize(size);
+        while (size > BADGE_TEXT_MIN && widest(label, lines) > BADGE_TEXT_WIDTH) {
+            size -= 0.5f;
+            label.setTextSize(size);
+        }
+        Paint.FontMetrics metrics = label.getFontMetrics();
+        float lineHeight = size * 1.1f;
+        for (int i = 0; i < lines.length; i++) {
+            float middle = centre + (i - (lines.length - 1) / 2.0f) * lineHeight;
+            canvas.drawText(lines[i], centre, middle - (metrics.ascent + metrics.descent) / 2, label);
+        }
+        return bitmap;
+    }
+
+    private static float widest(Paint paint, String[] lines) {
+        float widest = 0;
+        for (String line : lines) widest = Math.max(widest, paint.measureText(line));
+        return widest;
     }
 
     /** Classic teardrop: same 72x96 canvas and tip position as the card markers. */
