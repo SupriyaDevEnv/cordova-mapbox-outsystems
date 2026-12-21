@@ -176,6 +176,7 @@ Draws a saved path, for example to show a past hunt.
 | `points` | array | 2 to 20 000 items shaped `{ lat, lon }`. `latitude`, `lng`, `longitude` are accepted as aliases. Invalid coordinates are skipped. |
 | `segments` | array | Optional. The `segments` list that `stopPathTracking` returned, `{ startIndex, endIndex }` per segment, both inclusive. Each segment is drawn as its own line, so pauses show as gaps. At most 1000 are used. |
 | `lineColor`, `lineWidth`, `lineOpacity` | | See [Line styling](#line-styling). |
+| `gradientColors` | array | Optional. 2 to 8 colours (`#RRGGBB` or `#RRGGBBAA`) spread evenly along the track, first colour at the start. Replaces `lineColor`; `lineWidth` and `lineOpacity` still apply. Anything else rejects with `MAPBOX_INVALID_GRADIENT`. |
 
 ```javascript
 window.MapboxPlugin.loadPath({
@@ -193,6 +194,25 @@ window.MapboxPlugin.loadPath({
 - A segment with a single point is not drawn.
 - Style and `segments` may be given on the path object as above, or as a second argument. The second argument wins if both are present.
 - `loadPath` also accepts a JSON string of the same shape (max 4 MiB).
+- Every path line has round ends and round joins, so turns are smooth.
+
+### Gradient tracks
+
+```javascript
+window.MapboxPlugin.loadPath({
+  points: track.points,
+  segments: track.segments,
+  gradientColors: ["#2E7D32", "#9E9E9E", "#1E88E5"],   // start → middle → end
+  lineWidth: 5,
+  lineOpacity: 0.9
+});
+```
+
+- The colour follows the distance walked: a point halfway along the track gets the middle of the gradient, however many points are on each side.
+- Pause gaps stay gaps. The distance across a gap is not counted, so the colour carries on where it left off after the pause.
+- The track is drawn as about 128 short pieces, each in one colour, which reads as a smooth gradient on screen. Points never change: pieces share their end points, so there are no breaks.
+- `setPathVisibility` and `clearPaths` work as for a one-colour path. The gradient applies to `loadPath` only; `startPathTracking` draws one colour.
+- With `lineOpacity` below 1, the joins between pieces are very slightly darker, because the round ends overlap. Use `lineOpacity: 1` if that matters.
 
 ---
 
@@ -228,6 +248,7 @@ Rejected promises carry an error code string; see the README's Error codes secti
 | `MAPBOX_TRACKING_IN_PROGRESS` | `loadPath` mid-session. |
 | `MAPBOX_INVALID_PATH_POINT_COUNT` | `loadPath` with too few or too many points. |
 | `MAPBOX_PATH_TOO_FEW_VALID_POINTS` | Fewer than 2 points survived validation. |
+| `MAPBOX_INVALID_GRADIENT` | `gradientColors` is not a list of 2 to 8 `#RRGGBB` / `#RRGGBBAA` colours. |
 | `MAPBOX_LOCATION_DISABLED` | GPS and network location are both off (Android). |
 
 ---

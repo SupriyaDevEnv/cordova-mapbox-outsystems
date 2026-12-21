@@ -24,7 +24,7 @@ class TestPlugin {
         precondition(payload["isOnline"] as? Bool == false)
         events += 1
     }
-    func listener() -> (Int) -> Bool {
+    func listener(isBadge: Bool = false) -> (Int) -> Bool {
         let generation = sessionGeneration
         let id = "record"
         let annotationId = "annotation"
@@ -47,6 +47,8 @@ _ = oldTap(0)
 precondition(plugin.events == 1, "Old session must ignore late tap after reopen")
 _ = plugin.listener()(0)
 precondition(plugin.events == 2)
+precondition(plugin.listener(isBadge: true)(0) == false, "Badge tap must reach the map")
+precondition(plugin.events == 2, "Badge tap must not send a marker click")
 print("iOS delayed marker taps passed")
 ''')
     subprocess.run(['swiftc', str(swift), '-o', str(directory / 'tap-test')], check=True)
@@ -64,7 +66,7 @@ public class TeardownTest {
     int events = 0;
     Map<Long, String> markerRecordIds = new HashMap<>();
     Map<String, MarkerStyle> markerStylesByRecordId = new HashMap<>();
-    static class MarkerStyle { boolean isFind; boolean isOnline; }
+    static class MarkerStyle { boolean isFind; boolean isOnline; Object badge; }
     static class Annotation { long getId() { return 1L; } }
     interface Tap { boolean click(Annotation annotation); }
     static class JSONObject {
@@ -95,6 +97,10 @@ public class TeardownTest {
         if (plugin.events != 1) throw new AssertionError("Stale tap reached reopened map");
         plugin.listener().click(new Annotation());
         if (plugin.events != 2) throw new AssertionError("New tap missing");
+        plugin.markerStylesByRecordId.get("record").badge = new Object();
+        if (plugin.listener().click(new Annotation())) throw new AssertionError("Badge tap must reach the map");
+        if (plugin.events != 2) throw new AssertionError("Badge tap must not send a marker click");
+        plugin.markerStylesByRecordId.get("record").badge = null;
         plugin.cleanupStep(() -> { throw new IllegalStateException("SDK failure"); });
         plugin.cleanupStep(() -> plugin.mapView = null);
         if (plugin.mapView != null) throw new AssertionError("Cleanup aborted");

@@ -82,6 +82,8 @@ import com.mapbox.maps.StyleObjectInfo;
 import com.mapbox.maps.StylePackLoadOptions;
 import com.mapbox.maps.TilesetDescriptorOptions;
 import com.mapbox.maps.extension.style.layers.properties.generated.IconAnchor;
+import com.mapbox.maps.extension.style.layers.properties.generated.LineCap;
+import com.mapbox.maps.extension.style.layers.properties.generated.LineJoin;
 import com.mapbox.maps.extension.style.layers.properties.PropertyValue;
 import com.mapbox.maps.plugin.PuckBearing;
 import com.mapbox.maps.plugin.Plugin;
@@ -282,6 +284,8 @@ public class MapboxPluginEntry extends CordovaPlugin {
     private int pathLineColor = DEFAULT_PATH_COLOR;
     private float pathLineWidth = 3.0f;
     private float pathLineOpacity = 1.0f;
+    // Set by loadPath with gradientColors: the loaded track is drawn in TrackGradient pieces.
+    private int[] pathGradientColors = null;
     private boolean isPathTrackingPaused = false;
     private final List<List<Point>> pathSegments = new ArrayList<>();
     private List<Point> currentSegment = null;
@@ -3750,6 +3754,11 @@ gestures.addOnMoveListener(moveGestureListener);
         markerTapListener = annotation -> {
             if (generation != sessionGeneration || mapView == null) return true;
             String markerId = markerRecordIds.get(annotation.getId());
+            MarkerStyle tapped = markerId == null ? null : markerStylesByRecordId.get(markerId);
+            if (tapped != null && tapped.badge != null) {
+                // Badges are labels: the tap belongs to the map underneath.
+                return false;
+            }
             if (markerId == null || markerClickCallback == null) {
                 return true;
             }
@@ -4113,6 +4122,10 @@ gestures.addOnMoveListener(moveGestureListener);
         double nearestDistance = Double.MAX_VALUE;
 
         for (Map.Entry<String, Point> entry : markerPointsByRecordId.entrySet()) {
+            MarkerStyle entryStyle = markerStylesByRecordId.get(entry.getKey());
+            if (entryStyle != null && entryStyle.badge != null) {
+                continue;   // badges never take taps
+            }
             ScreenCoordinate tip = mapView.getMapboxMap().pixelForCoordinate(entry.getValue());
             double dx = tap.getX() - tip.getX();
             double dy = tap.getY() - tip.getY();
@@ -4174,6 +4187,15 @@ gestures.addOnMoveListener(moveGestureListener);
             if (!isValidLatitude(latitude) || !isValidLongitude(longitude)) {
                 callback.error("MAPBOX_INVALID_COORDINATES");
                 return;
+            }
+
+            if (options.has("badge") && !options.isNull("badge")) {
+                MarkerStyle.Badge badge = readBadge(options.optJSONObject("badge"));
+                if (badge == null) {
+                    callback.error("MAPBOX_INVALID_BADGE");
+                    return;
+                }
+                style = MarkerStyle.badge(badge);
             }
 
             if (style == null) {
@@ -4329,6 +4351,15 @@ private boolean addMarkerInternal(
 
     private PointAnnotationOptions markerOptions(Point point, MarkerStyle style) {
         float density = cordova.getActivity().getResources().getDisplayMetrics().density;
+        if (style.badge != null) {
+            // Badges sit centred on their point, like a track's start or end dot.
+            MarkerStyle.Badge badge = style.badge;
+            return new PointAnnotationOptions()
+                .withPoint(point)
+                .withIconImage(markerIcons.badge(badge.text, badge.fill, badge.textColor, badge.border, density))
+                .withIconAnchor(IconAnchor.CENTER)
+                .withIconSize(MarkerIcons.ICON_SIZE);
+        }
         return new PointAnnotationOptions()
             .withPoint(point)
             // Every marker uses the Find (square) / Waypoint (circle) design; pinStyle "photo"
@@ -4401,6 +4432,32 @@ private boolean addMarkerInternal(
 
     private String allowedMarkerImageHosts() {
         return preferences.getString("MAPBOX_ALLOWED_MARKER_IMAGE_HOSTS", "");
+    }
+
+    /** The badge of addMarker, or null when it is not valid. */
+    private static MarkerStyle.Badge readBadge(JSONObject badge) {
+        if (badge == null) return null;
+        Object rawText = badge.opt("text");
+        if (!(rawText instanceof String)) return null;
+        String text = ((String) rawText).trim();
+        if (text.isEmpty() || text.length() > MarkerIcons.BADGE_MAX_TEXT) return null;
+        // At most two lines, split by one "\n".
+        if (text.indexOf('\r') >= 0 || text.indexOf('\n') != text.lastIndexOf('\n')) return null;
+        Integer fill = badgeColor(badge, "backgroundColor", MarkerIcons.BADGE_DEFAULT_FILL);
+        Integer textColor = badgeColor(badge, "textColor", MarkerIcons.BADGE_DEFAULT_TEXT);
+        Integer border = badgeColor(badge, "borderColor", MarkerIcons.BADGE_DEFAULT_BORDER);
+        if (fill == null || textColor == null || border == null) return null;
+        return new MarkerStyle.Badge(text, fill, textColor, border);
+    }
+
+    /** The colour under {@code key}, {@code fallback} when absent, or null when it is not a colour. */
+    private static Integer badgeColor(JSONObject badge, String key, int fallback) {
+        if (!badge.has(key) || badge.isNull(key)) return fallback;
+        Object raw = badge.opt(key);
+        if (!(raw instanceof String)) return null;
+        int parsed = MarkerIcons.parseColor((String) raw, 0);
+        if (parsed == 0 && MarkerIcons.parseColor((String) raw, 1) == 1) return null;
+        return parsed;
     }
 
     // Markers show a plain pin until their image arrives; one download serves every marker using it.
@@ -4592,6 +4649,26 @@ private boolean addMarkerInternal(
         final boolean isPublic;
         /** Drawn as the classic red teardrop (offline or plain location pin without an image). */
         final boolean classicPin;
+        /** Set for a badge marker: a round label that taps pass through. */
+        final Badge badge;
+
+        static final class Badge {
+            final String text;
+            final int fill;
+            final int textColor;
+            final int border;
+
+            Badge(String text, int fill, int textColor, int border) {
+                this.text = text;
+                this.fill = fill;
+                this.textColor = textColor;
+                this.border = border;
+            }
+        }
+
+        static MarkerStyle badge(Badge badge) {
+            return new MarkerStyle(badge.fill, false, null, false, true, true, false, badge);
+        }
 
         MarkerStyle(int color, boolean isFind, String imageUrl) {
             this(color, isFind, imageUrl, false);
@@ -4611,6 +4688,11 @@ private boolean addMarkerInternal(
 
         MarkerStyle(int color, boolean isFind, String imageUrl, boolean photo, boolean isOnline, boolean isPublic,
                 boolean classicPin) {
+            this(color, isFind, imageUrl, photo, isOnline, isPublic, classicPin, null);
+        }
+
+        MarkerStyle(int color, boolean isFind, String imageUrl, boolean photo, boolean isOnline, boolean isPublic,
+                boolean classicPin, Badge badge) {
             this.color = color;
             this.isFind = isFind;
             this.imageUrl = imageUrl;
@@ -4618,6 +4700,7 @@ private boolean addMarkerInternal(
             this.isOnline = isOnline;
             this.isPublic = isPublic;
             this.classicPin = classicPin;
+            this.badge = badge;
         }
     }
 
@@ -5168,6 +5251,8 @@ private boolean addMarkerInternal(
         }
 
         lineAnnotationManager = PolylineAnnotationManagerKt.createPolylineAnnotationManager(annotationPlugin, null);
+        // Round ends and joins: tracks turn smoothly, and gradient pieces meet without notches.
+        lineAnnotationManager.setLineCap(LineCap.ROUND);
         return true;
     }
 
@@ -5188,9 +5273,16 @@ private boolean addMarkerInternal(
         return total;
     }
 
-    /** Draws one polyline per finished segment. A segment needs two points to be a line. */
+    /**
+     * Draws one polyline per finished segment, or, for a loaded path with gradientColors, the
+     * TrackGradient pieces. A segment needs two points to be a line.
+     */
     private void drawSegmentAnnotations() {
         if (!ensureLineAnnotationManager()) {
+            return;
+        }
+        if (pathGradientColors != null) {
+            drawGradientAnnotations();
             return;
         }
         for (List<Point> segment : pathSegments) {
@@ -5201,8 +5293,55 @@ private boolean addMarkerInternal(
                 .withGeometry(LineString.fromLngLats(segment))
                 .withLineColor(pathLineColor)
                 .withLineWidth(pathLineWidth)
-                .withLineOpacity(pathLineOpacity)));
+                .withLineOpacity(pathLineOpacity)
+                .withLineJoin(LineJoin.ROUND)));
         }
+    }
+
+    private void drawGradientAnnotations() {
+        List<double[]> segments = new ArrayList<>(pathSegments.size());
+        for (List<Point> segment : pathSegments) {
+            double[] latLon = new double[segment.size() * 2];
+            for (int i = 0; i < segment.size(); i++) {
+                latLon[i * 2] = segment.get(i).latitude();
+                latLon[i * 2 + 1] = segment.get(i).longitude();
+            }
+            segments.add(latLon);
+        }
+        List<PolylineAnnotationOptions> pieces = new ArrayList<>();
+        for (TrackGradient.Piece piece : TrackGradient.pieces(segments, pathGradientColors)) {
+            pieces.add(new PolylineAnnotationOptions()
+                .withGeometry(LineString.fromLngLats(new ArrayList<>(
+                    pathSegments.get(piece.segment).subList(piece.start, piece.end + 1))))
+                .withLineColor(piece.color)
+                .withLineWidth(pathLineWidth)
+                .withLineOpacity(pathLineOpacity)
+                .withLineJoin(LineJoin.ROUND));
+        }
+        if (!pieces.isEmpty()) {
+            pathAnnotations.addAll(lineAnnotationManager.create(pieces));
+        }
+    }
+
+    /** gradientColors as ARGB, or null when absent. Throws IllegalArgumentException when invalid. */
+    private static int[] readGradientColors(JSONObject options) {
+        if (!options.has("gradientColors") || options.isNull("gradientColors")) {
+            return null;
+        }
+        JSONArray values = options.optJSONArray("gradientColors");
+        if (values == null || values.length() < 2 || values.length() > TrackGradient.MAX_COLORS) {
+            throw new IllegalArgumentException("gradientColors");
+        }
+        int[] colors = new int[values.length()];
+        for (int i = 0; i < values.length(); i++) {
+            String value = values.optString(i, null);
+            int parsed = MarkerIcons.parseColor(value, 0);
+            if (parsed == 0 && MarkerIcons.parseColor(value, 1) == 1) {
+                throw new IllegalArgumentException("gradientColors");
+            }
+            colors[i] = parsed;
+        }
+        return colors;
     }
 
     private void updatePathAnnotation() {
@@ -5260,7 +5399,8 @@ private boolean addMarkerInternal(
             .withGeometry(LineString.fromLngLats(new ArrayList<>(points)))
             .withLineColor(pathLineColor)
             .withLineWidth(pathLineWidth)
-            .withLineOpacity(pathLineOpacity);
+            .withLineOpacity(pathLineOpacity)
+            .withLineJoin(LineJoin.ROUND);
     }
 
     private void startPathTracking(JSONObject options, CallbackContext callback) {
@@ -5292,6 +5432,8 @@ private boolean addMarkerInternal(
             pathLineColor = MarkerIcons.parseColor(options.optString("lineColor", null), DEFAULT_PATH_COLOR);
             pathLineWidth = (float) readLineWidth(options);
             pathLineOpacity = (float) readLineOpacity(options);
+            // Live tracking draws one colour; a gradient belongs to a loaded path only.
+            pathGradientColors = null;
 
             String trackCamera = options.optString("trackCamera", "true");
             if ("true".equals(trackCamera)) {
@@ -5474,18 +5616,18 @@ private boolean addMarkerInternal(
             int lineColor = MarkerIcons.parseColor(options.optString("lineColor", null), DEFAULT_PATH_COLOR);
             double lineWidth = readLineWidth(options);
             double lineOpacity = readLineOpacity(options);
-
-            pathLineColor = lineColor;
-            pathLineWidth = (float) lineWidth;
-            pathLineOpacity = (float) lineOpacity;
-            isPathVisible = true;
+            int[] gradientColors;
+            try {
+                gradientColors = readGradientColors(options);
+            } catch (IllegalArgumentException e) {
+                callback.error("MAPBOX_INVALID_GRADIENT");
+                return;
+            }
 
             // Keep each valid point's original index so segment ranges still line up
             // when invalid points are skipped.
             List<Point> validPoints = new ArrayList<>();
             List<Integer> validIndexes = new ArrayList<>();
-            // A loaded path replaces any live segment.
-            if (currentSegment != null) currentSegment.clear();
             for (int i = 0; i < pointsArray.length(); i++) {
                 JSONObject pointObj = pointsArray.optJSONObject(i);
                 if (pointObj == null) continue;
@@ -5503,11 +5645,8 @@ private boolean addMarkerInternal(
                 return;
             }
 
-            pathPoints.clear();
-            pathPoints.addAll(validPoints);
-
             // Optional segments keep the pause gaps; without them the path is one line.
-            pathSegments.clear();
+            List<List<Point>> nextSegments = new ArrayList<>();
             JSONArray segmentsArray = options.optJSONArray("segments");
             if (segmentsArray != null) {
                 int segmentLimit = Math.min(segmentsArray.length(), MAX_PATH_SEGMENTS);
@@ -5525,18 +5664,30 @@ private boolean addMarkerInternal(
                         }
                     }
                     if (!part.isEmpty()) {
-                        pathSegments.add(part);
+                        nextSegments.add(part);
                     }
                 }
             }
-            if (pathSegments.isEmpty()) {
-                pathSegments.add(new ArrayList<>(validPoints));
+            if (nextSegments.isEmpty()) {
+                nextSegments.add(new ArrayList<>(validPoints));
             }
 
             if (!ensureLineAnnotationManager()) {
                 callback.error("MAPBOX_PATH_LAYER_UNAVAILABLE");
                 return;
             }
+
+            pathGradientColors = gradientColors;
+            pathLineColor = lineColor;
+            pathLineWidth = (float) lineWidth;
+            pathLineOpacity = (float) lineOpacity;
+            isPathVisible = true;
+            pathPoints.clear();
+            pathPoints.addAll(validPoints);
+            pathSegments.clear();
+            pathSegments.addAll(nextSegments);
+            // A loaded path replaces any live segment.
+            if (currentSegment != null) currentSegment.clear();
 
             // Clear any existing path annotations
             for (PolylineAnnotation ann : pathAnnotations) {
@@ -6304,6 +6455,7 @@ private boolean addMarkerInternal(
         pathLineColor = DEFAULT_PATH_COLOR;
         pathLineWidth = 3.0f;
         pathLineOpacity = 1.0f;
+        pathGradientColors = null;
         pathSegments.clear();
         currentSegment = null;
         markerRecordIds.clear();

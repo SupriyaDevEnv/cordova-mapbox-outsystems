@@ -243,6 +243,7 @@ Every failure reaches the app as one error code string, never as message text. T
 | `MAPBOX_MARKER_ID_REQUIRED` | markerId must be a non-empty string. |
 | `MAPBOX_MARKER_REMOVE_FAILED` | Failed to remove marker. |
 | `MAPBOX_INVALID_MARKER_IMAGE` | A marker `imageBinary`/`ImageBinary` value is not usable image data (not base64, empty, over 10 MiB, wrong type). |
+| `MAPBOX_INVALID_BADGE` | `badge` needs `text` of 1 to 12 characters (at most one line break) and `#RRGGBB` / `#RRGGBBAA` colours. |
 | `MAPBOX_BASE64_UNAVAILABLE` | Base64 encoding is not available. |
 
 ### Boundaries
@@ -275,6 +276,7 @@ Every failure reaches the app as one error code string, never as message text. T
 | `MAPBOX_PATH_INPUT_TOO_LARGE` | Path input is too large. |
 | `MAPBOX_INVALID_PATH_JSON` | The path string is not valid JSON. |
 | `MAPBOX_PATH_POINTS_MISSING` | Path data must have a "points" array. |
+| `MAPBOX_INVALID_GRADIENT` | `gradientColors` must be 2 to 8 colours, each `#RRGGBB` or `#RRGGBBAA`. |
 
 ### Offline maps
 
@@ -803,7 +805,7 @@ window.MapboxPlugin.setUserTrackingEnabled({
 A phone that is lying still, especially indoors, reports positions that wander by 10 to 50 m. Read naively, those wobbles look like movement at walking or even driving speed. On both platforms every fix now passes through one filter before it reaches the user dot, the camera, the recorded path or JavaScript:
 
 - Fixes less accurate than 25 m, older than 10 s, out of order, or implying an impossible jump are ignored. Before the first good fix, the dot shows a rough position and moves only when a better one arrives.
-- The dot stays still until movement is confirmed: about 3 consecutive fixes showing either a Doppler speed or a step beyond the fix's own accuracy circle. It is held again after 4 fixes without movement.
+- The dot stays still until movement is confirmed: 2 consecutive fixes with a trusted Doppler speed of walking pace or more (on `"walking"`, 0.5 m/s with the device rating the speed within 2 m/s), or about 3 consecutive fixes that show either that speed or a step beyond the fix's own accuracy circle. It is held again after 4 fixes without movement.
 - After 15 s without a usable fix, or once 3 agreeing fixes show the user really is somewhere else, the path starts a new segment instead of drawing a straight line through buildings.
 
 Choose the thresholds with `trackingProfile`: `"walking"` (default, up to about 29 km/h), `"cycling"` (up to 72 km/h) or `"driving"` (up to 216 km/h). Use `"driving"` for vehicles: with `"walking"`, fast travel is treated as GPS jumps and recorded in short segments. Anything else rejects the call.
@@ -1038,9 +1040,12 @@ window.MapboxPlugin.stopPathTracking()
 // Fetch saved points from your database, then:
 window.MapboxPlugin.loadPath({
   points: $parameters.SavedPoints,
-  segments: $parameters.SavedSegments   // optional; without it the hunt draws as one line
+  segments: $parameters.SavedSegments,  // optional; without it the hunt draws as one line
+  gradientColors: ["#2E7D32", "#9E9E9E", "#1E88E5"]  // optional; start → end colours along the track
 })
 ```
+
+`gradientColors` (2 to 8 colours) colours the track by distance from start to end; pause gaps stay gaps and the colour continues after them. See docs/path-tracking-api.md, Gradient tracks.
 
 ## Style Layers
 
@@ -1117,6 +1122,7 @@ Adds one marker. If a marker with the same `id` already exists, it is replaced.
 | `pinStyle` | string | No | — | Accepted for compatibility; no longer changes the look. See [Marker appearance](#marker-appearance). |
 | `isPublic` | boolean | No | `true` | `false` shows the lock tile instead of the image (private Find or Waypoint). |
 | `isOnline` | boolean | No | `true` | `true` when the marker is synced with the backend, `false` when it was created on the device and has not been saved yet (so it has no server-assigned ID). The pin looks the same either way; the flag is returned in [`onMarkerClick`](#onmarkerclickcallback-errorcallback) events. |
+| `badge` | object | No | None | Draws a round label instead of a pin, such as START and END on a track. See [Badge markers](#badge-markers). |
 
 `latitude` and `longitude` default to `0`, which is a valid coordinate in the Gulf of Guinea. Always pass them.
 
@@ -1136,6 +1142,7 @@ The Promise rejects with one of these error codes:
 | `MAPBOX_MARKER_LIMIT_EXCEEDED` | 10,000 markers already exist, or the `id` is empty or longer than 256 characters. |
 | `MAPBOX_INVALID_MARKER_ID_TYPE` / `MAPBOX_EMPTY_MARKER_ID` (iOS only) | Unusable `id`. |
 | `MAPBOX_INVALID_MARKER_IMAGE` | `imageBinary` is not usable image data. |
+| `MAPBOX_INVALID_BADGE` | `badge` is not valid; see [Badge markers](#badge-markers). |
 | `MAPBOX_INPUT_TOO_LARGE` | The options, including any data URI, exceed 4 MiB. |
 
 #### Example
@@ -1155,6 +1162,37 @@ window.MapboxPlugin.addMarker({
   })
   .catch($reject);
 ```
+
+#### Badge markers
+
+A badge is a round label centred on its point (36 x 36 dp/pt) instead of a pin, for example the start and end of a track.
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `badge.text` | string | Yes | — | 1 to 12 characters after trimming. One `\n` splits it into two lines. Long text is drawn smaller to fit. |
+| `badge.backgroundColor` | string | No | `#1F1F1F` | Circle colour, `#RRGGBB` or `#RRGGBBAA`. |
+| `badge.textColor` | string | No | `#FFFFFF` | Text colour. |
+| `badge.borderColor` | string | No | `#FFFFFF` | Ring around the circle. |
+
+```javascript
+window.MapboxPlugin.addMarker({
+  id: "track-start-" + trackId,
+  latitude: first.lat,
+  longitude: first.lon,
+  badge: { text: "START", backgroundColor: "#2E7D32" }
+});
+window.MapboxPlugin.addMarker({
+  id: "track-end-" + trackId,
+  latitude: last.lat,
+  longitude: last.lon,
+  badge: { text: "END", backgroundColor: "#1E88E5" }
+});
+```
+
+- With `badge`, `isFind`, `pinColor`, `imageUrl`, `imageBinary`, `isPublic` and `pinStyle` are ignored.
+- Badges do not take taps: a tap on a badge reaches the map, and `onMarkerClick` is not sent for it.
+- Badges are markers: `removeMarker`, an `addMarker` with the same `id`, and `loadMarkers` with `replace` (the default) remove them like any other marker. `loadMarkers` does not draw badges.
+- Anything invalid in `badge` rejects with `MAPBOX_INVALID_BADGE`; nothing is drawn.
 
 ### loadMarkers(markers, options)
 

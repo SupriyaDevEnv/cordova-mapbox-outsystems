@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **New:** `addMarker` accepts `badge: { text, backgroundColor, textColor, borderColor }` and draws a round, centred label (36 x 36 dp/pt) instead of a pin, for track START and END markers. Text is 1 to 12 characters with at most one line break and shrinks to fit. Badges never take taps; the tap reaches the map. Invalid badges reject with `MAPBOX_INVALID_BADGE`.
+
+- **New:** `loadPath` accepts `gradientColors`, 2 to 8 colours spread along the track by distance walked, like AllTrails' recorded tracks. Pause gaps stay gaps and the colour continues after them. Invalid lists reject with `MAPBOX_INVALID_GRADIENT`. Without `gradientColors` paths draw exactly as before.
+- **Changed:** path lines now have round ends and round joins on Android and iOS, so sharp turns no longer show spikes or notches.
+
+- **Changed:** the user dot starts moving sooner when the user starts walking. Two consecutive Doppler-confirmed moving fixes now release a held dot (three were needed before); the walking profile counts 0.5 m/s as moving (was 0.6), and Doppler speeds the device rates within 2 m/s are trusted (was 1.5). A single Doppler spike while standing still still leaves the dot in place. Android and iOS are tested against the same new scenarios.
+
 - Added shared offline coverage, three-style downloads and status checks, projected selection polygons, offline marker thumbnails, group visibility and progress coordination. See docs/offline-maps-actions.md for startup and persistence hooks.
 
 - **Changed (breaking):** errors now reach the app as error codes only, never as message text. Every rejected Promise and error callback receives one code string such as `'MAPBOX_TOKEN_MISSING'` or `'MAPBOX_MAP_NOT_INITIALIZED'`; see README, Error codes, for all of them. Cancellations are no longer `Error` objects with `code`, `name` and `action`: they reject with `'MAPBOX_OPERATION_CANCELLED'`, `'MAPBOX_LOCATION_REQUEST_CANCELLED'`, `'MAPBOX_LOCATION_REQUEST_SUPERSEDED'` or `'MAPBOX_DOWNLOAD_CANCELLED'`, and `isCancellationError` recognizes those codes. Failed offline-download progress events carry the code in `message`. Underlying causes are still logged to logcat and the Xcode console.

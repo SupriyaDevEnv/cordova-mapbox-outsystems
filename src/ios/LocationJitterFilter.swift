@@ -56,7 +56,7 @@ final class LocationJitterFilter {
     }
 
     static let walking = Profile(name: "walking", maxAccuracyMeters: 25, maxSpeedMps: 8, minDisplacementMeters: 2,
-                                 movingSpeedMps: 0.6, stationarySpeedMps: 0.3, exitStationaryFixes: 3,
+                                 movingSpeedMps: 0.5, stationarySpeedMps: 0.3, exitStationaryFixes: 3,
                                  enterStationaryFixes: 4, maxFixAgeMs: 10_000, segmentGapMs: 15_000,
                                  displaySmoothing: 0.7, relocationFixes: 3)
     static let cycling = Profile(name: "cycling", maxAccuracyMeters: 25, maxSpeedMps: 20, minDisplacementMeters: 3,
@@ -69,7 +69,11 @@ final class LocationJitterFilter {
                                  displaySmoothing: 0.9, relocationFixes: 3)
 
     /// A Doppler speed is trusted only when the device rates it at least this precise.
-    static let speedAccuracyLimitMps = 1.5
+    static let speedAccuracyLimitMps = 2.0
+    /// Consecutive Doppler-confirmed moving fixes that release a held dot. Doppler speed is
+    /// measured, not inferred from wandering positions, so it needs less evidence than the
+    /// profile's exitStationaryFixes (which also counts fixes that merely moved away).
+    static let dopplerExitFixes = 2
     /// Reported speeds below this are shown as 0.
     static let displaySpeedFloorMps = 0.5
     /// Fixes up to this much in the future are tolerated (clock rounding).
@@ -135,6 +139,7 @@ final class LocationJitterFilter {
     private var lastSeenAccuracy = Double.nan
     private(set) var isMoving = false
     private var movingStreak = 0
+    private var dopplerMovingStreak = 0
     private var stillStreak = 0
     private var jumpCandidates: [Fix] = []
     private(set) var hasDisplay = false
@@ -159,6 +164,7 @@ final class LocationJitterFilter {
         lastSeenAccuracy = .nan
         isMoving = false
         movingStreak = 0
+        dopplerMovingStreak = 0
         stillStreak = 0
         jumpCandidates.removeAll()
         hasDisplay = false
@@ -276,12 +282,14 @@ final class LocationJitterFilter {
 
         if !isMoving {
             movingStreak = (movingByDoppler || (outside && !stillByDoppler)) ? movingStreak + 1 : 0
-            if movingStreak < profile.exitStationaryFixes {
+            dopplerMovingStreak = movingByDoppler ? dopplerMovingStreak + 1 : 0
+            if movingStreak < profile.exitStationaryFixes && dopplerMovingStreak < Self.dopplerExitFixes {
                 lastSpeed = 0
                 return finish(&result, .heldStationary)
             }
             isMoving = true
             movingStreak = 0
+            dopplerMovingStreak = 0
             stillStreak = 0
         }
 
@@ -306,6 +314,7 @@ final class LocationJitterFilter {
             isMoving = false
             stillStreak = 0
             movingStreak = 0
+            dopplerMovingStreak = 0
             lastSpeed = 0
         }
         return finish(&result, .heldWithinAccuracy)
@@ -324,6 +333,7 @@ final class LocationJitterFilter {
         lastGood = fix
         jumpCandidates.removeAll()
         movingStreak = 0
+        dopplerMovingStreak = 0
         stillStreak = 0
         lastSpeed = Self.dopplerUsable(fix) ? fix.speed : 0
         result.record = true
