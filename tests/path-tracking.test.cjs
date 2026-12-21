@@ -88,6 +88,61 @@ test('iOS path visibility accepts the "true"/"false" text OutSystems sends', () 
   assert.doesNotMatch(visibility, /options\["visible"\] as\? Bool/);
 });
 
+test('loadPath forwards gradientColors from the path object or the second argument', async () => {
+  const { api, calls } = bridge();
+  const gradientColors = ['#2E7D32', '#9E9E9E', '#1E88E5'];
+  await api.loadPath({ points, gradientColors });
+  assert.deepEqual(calls[0].args[0].gradientColors, gradientColors);
+  await api.loadPath({ points, gradientColors }, { gradientColors: ['#000000', '#FFFFFF80'] });
+  assert.deepEqual(calls[1].args[0].gradientColors, ['#000000', '#FFFFFF80']);
+  await api.loadPath({ points, gradientColors: null });
+  assert.equal(calls.length, 3);
+});
+
+test('loadPath rejects an invalid gradient before reaching native code', async () => {
+  for (const bad of [
+    ['#2E7D32'],                                   // one colour is not a gradient
+    Array(9).fill('#2E7D32'),                      // more than 8
+    ['#2E7D32', 'green'],                          // names are not accepted
+    ['#2E7D32', '#12345'],                         // wrong length
+    ['#2E7D32', 42],                               // not text
+    '#2E7D32,#1E88E5',                             // not a list
+  ]) {
+    const { api, calls } = bridge();
+    await assert.rejects(api.loadPath({ points, gradientColors: bad }), (code) => code === 'MAPBOX_INVALID_GRADIENT');
+    assert.equal(calls.length, 0, JSON.stringify(bad));
+  }
+});
+
+test('both platforms validate gradientColors and draw TrackGradient pieces with round joins', () => {
+  const androidLoad = android.split('private void loadPath(')[1].split('private void clearPaths(')[0];
+  assert.match(androidLoad, /readGradientColors\(options\)[\s\S]*MAPBOX_INVALID_GRADIENT/);
+  assert.match(android, /TrackGradient\.pieces\(segments, pathGradientColors\)/);
+  assert.match(android, /setLineCap\(LineCap\.ROUND\)/);
+  assert.equal((android.match(/withLineJoin\(LineJoin\.ROUND\)/g) || []).length, 3);
+
+  const iosLoad = ios.split('func loadPath(command:')[1].split('@objc(clearPaths:', 1)[0];
+  assert.match(iosLoad, /options\["gradientColors"\][\s\S]*MAPBOX_INVALID_GRADIENT/);
+  assert.match(ios, /TrackGradient\.pieces\(segments, colors: colors\)/);
+  assert.match(ios, /lineCap = \.round/);
+  assert.equal((ios.match(/lineJoin = \.round/g) || []).length, 3);
+
+  // Live tracking and a closed map go back to one colour.
+  for (const source of [android, ios]) {
+    assert.equal((source.match(/^\s+(?:self\.)?pathGradientColors = (?:null|nil);?$/gm) || []).length, 2);
+  }
+});
+
+test('the gradient helpers share their limits on both platforms', () => {
+  const javaHelper = fs.readFileSync(path.join(root, 'src/android/TrackGradient.java'), 'utf8');
+  const swiftHelper = fs.readFileSync(path.join(root, 'src/ios/TrackGradient.swift'), 'utf8');
+  assert.equal(javaHelper.match(/MAX_COLORS = (\d+)/)[1], swiftHelper.match(/maxColors = (\d+)/)[1]);
+  assert.equal(javaHelper.match(/TARGET_PIECES = (\d+)/)[1], swiftHelper.match(/targetPieces = (\d+)/)[1]);
+  const plugin = fs.readFileSync(path.join(root, 'plugin.xml'), 'utf8');
+  assert.match(plugin, /src\/android\/TrackGradient\.java/);
+  assert.match(plugin, /src\/ios\/TrackGradient\.swift/);
+});
+
 test('a segment needs two points to be drawn', () => {
   assert.match(android, /private void drawSegmentAnnotations\(\)[\s\S]*segment\.size\(\) < 2/);
   assert.match(ios, /for segment in pathSegments where segment\.count >= 2/);

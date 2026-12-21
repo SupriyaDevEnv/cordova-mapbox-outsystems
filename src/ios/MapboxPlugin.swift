@@ -108,6 +108,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private var pathLineColor: String = "#FF0000"
     private var pathLineWidth: Double = 3.0
     private var pathLineOpacity: Double = 1.0
+    /// Set by loadPath with gradientColors: the loaded track is drawn in TrackGradient pieces.
+    private var pathGradientColors: [UInt32]?
     private var pathSegments: [[CLLocationCoordinate2D]] = []
     private var currentSegment: [CLLocationCoordinate2D] = []
     // The live line is drawn in pieces of pathChunkPoints, so each GPS fix redraws only the
@@ -1303,6 +1305,16 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             guard self.markers[id] != nil || self.markers.count < self.maxMarkers,
                   id.utf8.count <= 256 else { self.sendError("MAPBOX_MARKER_LIMIT_EXCEEDED", command); return }
             let isFind = options["isFind"] as? Bool ?? false
+            if let rawBadge = options["badge"], !(rawBadge is NSNull) {
+                guard let badge = self.badgeOption(rawBadge) else {
+                    self.sendError("MAPBOX_INVALID_BADGE", command)
+                    return
+                }
+                self.addMarkerInternal(id: id, latitude: latitude, longitude: longitude,
+                                       style: MarkerStyle(color: badge.fill, isFind: false, imageUrl: nil, badge: badge))
+                self.sendSuccess(["id": id], command)
+                return
+            }
             guard let style = self.markerStyle(isFind: isFind, pinColor: options["pinColor"], imageUrl: options["imageUrl"], pinStyle: options["pinStyle"], isOnline: options["isOnline"] as? Bool ?? true, isPublic: options["isPublic"] as? Bool ?? true, findGiven: (options["isFind"] as? Bool) != nil) else {
                 self.sendError(self.markerImageNotAllowed, command)
                 return
@@ -1531,20 +1543,58 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         guard let mapView = mapView else { return false }
         if lineAnnotationManager != nil { return true }
         lineAnnotationManager = mapView.annotations.makePolylineAnnotationManager()
+        // Round ends and joins: tracks turn smoothly, and gradient pieces meet without notches.
+        lineAnnotationManager?.lineCap = .round
         return lineAnnotationManager != nil
     }
 
-    /// Draws one polyline per finished segment. A segment needs two points to be a line.
+    /// Draws one polyline per finished segment, or, for a loaded path with gradientColors, the
+    /// TrackGradient pieces. A segment needs two points to be a line.
     private func drawSegmentAnnotations() {
         guard ensureLineAnnotationManager() else { return }
+        if let gradient = pathGradientColors {
+            drawGradientAnnotations(gradient)
+            return
+        }
         for segment in pathSegments where segment.count >= 2 {
             var annotation = PolylineAnnotation(lineCoordinates: segment)
             annotation.lineColor = StyleColor(colorOption(pathLineColor, defaultColor: .red))
             annotation.lineWidth = pathLineWidth
             annotation.lineOpacity = pathLineOpacity
+            annotation.lineJoin = .round
             pathAnnotations.append(annotation)
             lineAnnotationManager?.annotations.append(annotation)
         }
+    }
+
+    private func drawGradientAnnotations(_ colors: [UInt32]) {
+        let segments = pathSegments.map { segment in segment.map { ($0.latitude, $0.longitude) } }
+        var added: [PolylineAnnotation] = []
+        for piece in TrackGradient.pieces(segments, colors: colors) {
+            var annotation = PolylineAnnotation(
+                lineCoordinates: Array(pathSegments[piece.segment][piece.start...piece.end]))
+            annotation.lineColor = StyleColor(UIColor(
+                red: CGFloat((piece.color >> 16) & 0xFF) / 255,
+                green: CGFloat((piece.color >> 8) & 0xFF) / 255,
+                blue: CGFloat(piece.color & 0xFF) / 255,
+                alpha: CGFloat((piece.color >> 24) & 0xFF) / 255))
+            annotation.lineWidth = pathLineWidth
+            annotation.lineOpacity = pathLineOpacity
+            annotation.lineJoin = .round
+            added.append(annotation)
+        }
+        pathAnnotations.append(contentsOf: added)
+        lineAnnotationManager?.annotations.append(contentsOf: added)
+    }
+
+    /// One "#RRGGBB" or "#RRGGBBAA" colour as 0xAARRGGBB, or nil when it is not one.
+    private func argbColor(_ value: Any?) -> UInt32? {
+        guard var hex = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if hex.hasPrefix("#") { hex.removeFirst() }
+        guard hex.count == 6 || hex.count == 8,
+              hex.allSatisfy({ $0.isHexDigit }),
+              let parsed = UInt32(hex, radix: 16) else { return nil }
+        return hex.count == 6 ? 0xFF00_0000 | parsed : (parsed >> 8) | ((parsed & 0xFF) << 24)
     }
 
     private func updatePathAnnotation() {
@@ -1600,6 +1650,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         annotation.lineColor = StyleColor(colorOption(pathLineColor, defaultColor: .red))
         annotation.lineWidth = pathLineWidth
         annotation.lineOpacity = pathLineOpacity
+        annotation.lineJoin = .round
         return annotation
     }
 
@@ -1635,6 +1686,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.pathLineColor = options["lineColor"] as? String ?? "#FF0000"
             self.pathLineWidth = self.lineWidthOption(options["lineWidth"])
             self.pathLineOpacity = self.lineOpacityOption(options["lineOpacity"])
+            // Live tracking draws one colour; a gradient belongs to a loaded path only.
+            self.pathGradientColors = nil
 
             if self.boolOption(options["trackCamera"], defaultValue: true) {
                 // Start at the user's current position, even if they are standing still.
@@ -1805,7 +1858,22 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let lineColorHex = options["lineColor"] as? String ?? "#FF0000"
             let lineWidth = self.lineWidthOption(options["lineWidth"])
             let lineOpacity = self.lineOpacityOption(options["lineOpacity"])
+            var gradientColors: [UInt32]?
+            if let rawGradient = options["gradientColors"], !(rawGradient is NSNull) {
+                guard let values = rawGradient as? [Any],
+                      (2...TrackGradient.maxColors).contains(values.count) else {
+                    self.sendError("MAPBOX_INVALID_GRADIENT", command)
+                    return
+                }
+                let parsed = values.compactMap { self.argbColor($0) }
+                guard parsed.count == values.count else {
+                    self.sendError("MAPBOX_INVALID_GRADIENT", command)
+                    return
+                }
+                gradientColors = parsed
+            }
 
+            self.pathGradientColors = gradientColors
             self.pathLineColor = lineColorHex
             self.pathLineWidth = lineWidth
             self.pathLineOpacity = lineOpacity
@@ -3446,16 +3514,26 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         // is still accepted from older screens but no longer selects a different pin.
         // Private markers (isPublic: false) show a lock tile instead of their image.
         // Plain location pins (no isFind) and offline markers without an image show the classic red pin.
-        marker.image = !style.isPublic
-            ? markerIcons.lockedPin(color: style.color, isFind: style.isFind)
-            : style.classicPin
-            ? markerIcons.offlinePin(color: style.color)
-            : markerIcons.pin(color: style.color, isFind: style.isFind, source: style.imageUrl)
-        marker.iconAnchor = .bottom
+        if let badge = style.badge {
+            // Badges sit centred on their point, like a track's start or end dot.
+            marker.image = markerIcons.badge(text: badge.text, fill: badge.fill,
+                                             textColor: badge.textColor, border: badge.border)
+            marker.iconAnchor = .center
+        } else {
+            marker.image = !style.isPublic
+                ? markerIcons.lockedPin(color: style.color, isFind: style.isFind)
+                : style.classicPin
+                ? markerIcons.offlinePin(color: style.color)
+                : markerIcons.pin(color: style.color, isFind: style.isFind, source: style.imageUrl)
+            marker.iconAnchor = .bottom
+        }
         marker.iconSize = 0.5
         let generation = sessionGeneration
         let annotationId = marker.id
+        let isBadge = style.badge != nil
         marker.tapHandler = { [weak self, id] context in
+            // Badges are labels: the tap belongs to the map underneath.
+            if isBadge { return false }
             guard let self = self, self.sessionGeneration == generation,
                   self.markers[id]?.id == annotationId else { return true }
             let now = ProcessInfo.processInfo.systemUptime
@@ -4179,6 +4257,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         pathLineColor = "#FF0000"
         pathLineWidth = 3.0
         pathLineOpacity = 1.0
+        pathGradientColors = nil
         pathSegments.removeAll()
         currentSegment.removeAll()
         waypointSelectedCallbackId = nil
@@ -4554,7 +4633,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let markerWidth: CGFloat = 44
         let markerHeight: CGFloat = 48
 
-        for (id, marker) in markers {
+        for (id, marker) in markers where markerStyles[id]?.badge == nil {
             let coordinate = marker.point.coordinates
             let markerPoint = mapView.mapboxMap.point(for: coordinate)
             let markerRect = CGRect(
@@ -4651,6 +4730,28 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         let description = error.localizedDescription
         return description.range(of: "^MAPBOX_[A-Z0-9_]+$", options: .regularExpression) != nil
             ? description : fallback
+    }
+
+    /// The badge of addMarker, or nil when it is not valid.
+    private func badgeOption(_ value: Any) -> MarkerBadge? {
+        guard let badge = value as? [String: Any],
+              let rawText = badge["text"] as? String else { return nil }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Count UTF-16 units, as Java's String.length() does, so both platforms accept the same text.
+        guard !text.isEmpty, text.utf16.count <= MarkerIcons.badgeMaxText else { return nil }
+        // At most two lines, split by one "\n".
+        guard !text.unicodeScalars.contains("\r"),
+              text.unicodeScalars.filter({ $0 == "\n" }).count <= 1 else { return nil }
+        func color(_ key: String, _ fallback: UIColor) -> UIColor? {
+            guard let raw = badge[key], !(raw is NSNull) else { return fallback }
+            guard let argb = argbColor(raw) else { return nil }
+            return UIColor(red: CGFloat((argb >> 16) & 0xFF) / 255, green: CGFloat((argb >> 8) & 0xFF) / 255,
+                           blue: CGFloat(argb & 0xFF) / 255, alpha: CGFloat((argb >> 24) & 0xFF) / 255)
+        }
+        guard let fill = color("backgroundColor", MarkerIcons.badgeDefaultFill),
+              let textColor = color("textColor", MarkerIcons.badgeDefaultText),
+              let border = color("borderColor", MarkerIcons.badgeDefaultBorder) else { return nil }
+        return MarkerBadge(text: text, fill: fill, textColor: textColor, border: border)
     }
 
     private func colorOption(_ value: Any?, defaultColor: UIColor) -> UIColor {
@@ -4804,4 +4905,13 @@ private struct MarkerStyle {
     var isPublic = true
     /// Drawn as the classic red teardrop (offline or plain location pin without an image).
     var classicPin = false
+    /// Set for a badge marker: a round label that taps pass through.
+    var badge: MarkerBadge?
+}
+
+private struct MarkerBadge {
+    let text: String
+    let fill: UIColor
+    let textColor: UIColor
+    let border: UIColor
 }
