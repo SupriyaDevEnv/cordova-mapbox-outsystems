@@ -161,6 +161,10 @@ class MapboxPluginPermissionParity: MapboxPluginParity {
 
     private func runWhenLocationAuthorized(_ action: PendingLocationAction) {
         runForSession {
+            if case .moveToCurrentLocation(let command) = action {
+                let options = command.argument(at: 0) as? [String: Any]
+                if options?["automatic"] as? Bool != true && self.recenterOfflineIfActive(command) { return }
+            }
             self.permissionLocationManager.delegate = self
             let status = self.permissionLocationManager.authorizationStatus
 

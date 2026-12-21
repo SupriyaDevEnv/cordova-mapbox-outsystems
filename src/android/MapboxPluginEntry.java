@@ -3263,6 +3263,44 @@ gestures.addOnMoveListener(moveGestureListener);
             callback.error("MAPBOX_OFFLINE_ZOOM_CONFLICT");
             return;
         }
+        double zoom = downloadedZoom(box, options, offlineSession, minZoom, maxZoom);
+
+        CoordinateBounds worldBounds = new CoordinateBounds(
+            Point.fromLngLat(-180.0, -90.0),
+            Point.fromLngLat(180.0, 90.0)
+        );
+        CameraBoundsOptions bounds = new CameraBoundsOptions.Builder()
+            .bounds(worldBounds)
+            .minZoom(minZoom)
+            .maxZoom(maxZoom)
+            .build();
+        if (mapView.getMapboxMap().setBounds(bounds).isError()) {
+            callback.error("MAPBOX_CAMERA_BOUNDS_SET_FAILED");
+            return;
+        }
+        offlineRegionCameraBoundsActive = true;
+
+        // Keep the opening region even when another region is previewed.
+        if (offlineSession && offlineHome == null) {
+            Point home = Point.fromLngLat(longitude, latitude);
+            offlineHome = () -> new CameraOptions.Builder()
+                .center(home)
+                .zoom(downloadedZoom(box, options, true, minZoom, maxZoom))
+                .bearing(0.0).pitch(0.0).build();
+        }
+
+        mapView.getMapboxMap().setCamera(new CameraOptions.Builder()
+            .center(Point.fromLngLat(longitude, latitude))
+            .zoom(zoom)
+            .bearing(0.0)
+            .pitch(0.0)
+            .build());
+
+        loadReadyStyle(styleUrl, null, callback);
+    }
+
+    private double downloadedZoom(double[] box, JSONObject options, boolean offlineSession,
+                                  double minZoom, double maxZoom) {
         double zoom;
         if (options.has("zoom")) {
             zoom = finiteOption(options, "zoom", 13.0);
@@ -3286,31 +3324,26 @@ gestures.addOnMoveListener(moveGestureListener);
                 if (Double.isFinite(scale) && scale > 0) zoom = Math.log(scale * 1.01 / 512) / Math.log(2);
             }
         }
-        zoom = clamp(zoom, minZoom, maxZoom);
+        return clamp(zoom, minZoom, maxZoom);
+    }
 
-        CoordinateBounds worldBounds = new CoordinateBounds(
-            Point.fromLngLat(-180.0, -90.0),
-            Point.fromLngLat(180.0, 90.0)
-        );
-        CameraBoundsOptions bounds = new CameraBoundsOptions.Builder()
-            .bounds(worldBounds)
-            .minZoom(minZoom)
-            .maxZoom(maxZoom)
-            .build();
-        if (mapView.getMapboxMap().setBounds(bounds).isError()) {
-            callback.error("MAPBOX_CAMERA_BOUNDS_SET_FAILED");
-            return;
+    private interface OfflineCamera {
+        CameraOptions target();
+    }
+
+    private OfflineCamera offlineHome;
+
+    protected boolean recenterOfflineIfActive(CallbackContext callback) {
+        if (activeOfflineRegionId == null) return false;
+        if (offlineHome == null || mapView == null) {
+            callback.error("MAPBOX_MAP_NOT_INITIALIZED");
+            return true;
         }
-        offlineRegionCameraBoundsActive = true;
-
-        mapView.getMapboxMap().setCamera(new CameraOptions.Builder()
-            .center(Point.fromLngLat(longitude, latitude))
-            .zoom(zoom)
-            .bearing(0.0)
-            .pitch(0.0)
-            .build());
-
-        loadReadyStyle(styleUrl, null, callback);
+        isCameraFollowingUser = false;
+        runRecenterAnimation(offlineHome.target(),
+            new MapAnimationOptions.Builder().duration(800L).build());
+        callback.success();
+        return true;
     }
 
     private void deleteOfflineRegion(JSONObject options, CallbackContext callback) {
@@ -6523,6 +6556,7 @@ private boolean addMarkerInternal(
         rootView = null;
         activeOfflineRegionStore = null;
         activeOfflineRegionId = null;
+        offlineHome = null;
         mapBehindWebView = false;
         pointAnnotationManager = null;
         boundaryAnnotationManager = null;

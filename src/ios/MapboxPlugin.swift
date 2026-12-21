@@ -988,12 +988,12 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         isRecenterAnimating = false
     }
 
-    func runRecenterAnimation(to camera: CameraOptions) {
+    func runRecenterAnimation(to camera: CameraOptions, duration: Double = 1.5) {
         guard let mapView = mapView else { return }
         recenterAnimationGeneration &+= 1
         let generation = recenterAnimationGeneration
         isRecenterAnimating = true
-        mapView.camera.fly(to: camera, duration: 1.5) { [weak self] _ in
+        mapView.camera.fly(to: camera, duration: duration) { [weak self] _ in
             guard let self = self, self.recenterAnimationGeneration == generation else { return }
             self.isRecenterAnimating = false
         }
@@ -3166,31 +3166,35 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             sendError("MAPBOX_OFFLINE_ZOOM_CONFLICT", command)
             return
         }
-        var zoom: Double
-        if options["zoom"] != nil {
-            zoom = doubleOption(options["zoom"], defaultValue: 13)
-        } else {
-            // Before the first layout the view can be 0 x 0; use the screen size then.
-            let size = mapView.bounds.width > 0 && mapView.bounds.height > 0
-                ? mapView.bounds.size : UIScreen.main.bounds.size
-            zoom = MapboxPlugin.fitZoom(
-                south: box.south, west: box.west, north: box.north, east: box.east,
-                viewWidth: Double(size.width), viewHeight: Double(size.height)
-            )
-            if activeOfflineRegionStore != nil && options["fitMode"] as? String != "contain" {
-                let width = Double(size.width), height = Double(size.height)
-                let spanX = (box.east - box.west) / 360
-                let north = asinh(tan(box.north * Double.pi / 180))
-                let south = asinh(tan(box.south * Double.pi / 180))
-                let spanY = abs(north - south) / (2 * Double.pi)
-                var scale = max(width / spanX, height / spanY)
-                for edge in options["offlineFitEdges"] as? [[Double]] ?? [] where edge.count == 2 {
-                    scale = max(scale, (width * edge[0] + height * edge[1]) / 2)
+        let offlineSession = activeOfflineRegionStore != nil
+        let explicitZoom = options["zoom"].map { doubleOption($0, defaultValue: 13) }
+        func downloadedZoom(_ size: CGSize) -> Double {
+            var zoom: Double
+            if let explicitZoom = explicitZoom {
+                zoom = explicitZoom
+            } else {
+                zoom = MapboxPlugin.fitZoom(
+                    south: box.south, west: box.west, north: box.north, east: box.east,
+                    viewWidth: Double(size.width), viewHeight: Double(size.height)
+                )
+                if offlineSession && options["fitMode"] as? String != "contain" {
+                    let width = Double(size.width), height = Double(size.height)
+                    let spanX = (box.east - box.west) / 360
+                    let north = asinh(tan(box.north * Double.pi / 180))
+                    let south = asinh(tan(box.south * Double.pi / 180))
+                    let spanY = abs(north - south) / (2 * Double.pi)
+                    var scale = max(width / spanX, height / spanY)
+                    for edge in options["offlineFitEdges"] as? [[Double]] ?? [] where edge.count == 2 {
+                        scale = max(scale, (width * edge[0] + height * edge[1]) / 2)
+                    }
+                    if scale.isFinite && scale > 0 { zoom = log2(scale * 1.01 / 512) }
                 }
-                if scale.isFinite && scale > 0 { zoom = log2(scale * 1.01 / 512) }
             }
+            return Swift.max(minZoom, Swift.min(maxZoom, zoom))
         }
-        zoom = Swift.max(minZoom, Swift.min(maxZoom, zoom))
+        let size = mapView.bounds.width > 0 && mapView.bounds.height > 0
+            ? mapView.bounds.size : UIScreen.main.bounds.size
+        let zoom = downloadedZoom(size)
 
         do {
             try mapView.mapboxMap.setCameraBounds(with: CameraBoundsOptions(
@@ -3204,11 +3208,33 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
         offlineRegionCameraBoundsActive = true
 
+        if offlineSession && offlineHome == nil {
+            let home = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+            offlineHome = { size in
+                CameraOptions(center: home, zoom: CGFloat(downloadedZoom(size)), bearing: 0, pitch: 0)
+            }
+        }
+
         mapView.mapboxMap.setCamera(to: CameraOptions(
             center: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
             zoom: zoom, bearing: 0, pitch: 0
         ))
         self.loadReadyStyle(styleURI, status: nil, command: command)
+    }
+
+    private var offlineHome: ((CGSize) -> CameraOptions)?
+
+    func recenterOfflineIfActive(_ command: CDVInvokedUrlCommand) -> Bool {
+        guard activeOfflineRegionId != nil else { return false }
+        guard let mapView = mapView, let home = offlineHome,
+              mapView.bounds.width > 0, mapView.bounds.height > 0 else {
+            sendError("MAPBOX_MAP_NOT_INITIALIZED", command)
+            return true
+        }
+        isCameraFollowingUser = false
+        runRecenterAnimation(to: home(mapView.bounds.size), duration: 0.8)
+        sendSuccess(command)
+        return true
     }
 
     @objc(deleteOfflineRegion:)
@@ -4402,6 +4428,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         mapView = nil
         activeOfflineRegionStore = nil
         activeOfflineRegionId = nil
+        offlineHome = nil
     }
 
     @objc private func closeFromButton() {

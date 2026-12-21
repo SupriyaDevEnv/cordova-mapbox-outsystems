@@ -152,3 +152,21 @@ test('fit-zoom formula gives sensible zooms for typical regions', () => {
   assert.ok(fortyKm > 8.5 && fortyKm < 9.5, String(fortyKm));
   assert.ok(fortyKm < fiveKm);
 });
+
+test('manual offline recenter runs before GPS permissions and leaves automatic location alone', () => {
+  const java = fs.readFileSync('src/android/MapboxPluginPermissionEntry.java', 'utf8');
+  const swift = fs.readFileSync('src/ios/MapboxPluginPermissionParity.swift', 'utf8');
+  assert.match(java, /if \(!automatic && recenterOfflineIfActive\(callbackContext\)\) return;\s+String problem = locationServiceProblem/);
+  assert.match(swift, /if case \.moveToCurrentLocation[\s\S]*?automatic"\] as\? Bool != true && self\.recenterOfflineIfActive[\s\S]*?authorizationStatus/);
+  for (const source of [android, ios]) {
+    assert.match(source, /if .*offlineSession && offlineHome == (nil|null)/);
+    assert.match(source, /activeOfflineRegionId = (nil|null);?\s+offlineHome = (nil|null)/);
+  }
+});
+
+test('offline recenter reuses the opening framing and resets orientation', () => {
+  assert.match(android, /offlineHome = \(\) -> [\s\S]*?\.center\(home\)\s+\.zoom\(downloadedZoom[\s\S]*?\.bearing\(0\.0\)\.pitch\(0\.0\)/);
+  assert.match(ios, /offlineHome = \{ size in\s+CameraOptions\(center: home, zoom: CGFloat\(downloadedZoom\(size\)\), bearing: 0, pitch: 0/);
+  assert.match(ios, /home\(mapView.bounds.size\), duration: 0\.8/);
+  assert.match(android, /runRecenterAnimation\(offlineHome.target\(\),\s+new MapAnimationOptions.Builder\(\).duration\(800L\)/);
+});

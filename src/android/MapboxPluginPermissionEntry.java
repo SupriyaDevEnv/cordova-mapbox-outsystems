@@ -33,6 +33,7 @@ public class MapboxPluginPermissionEntry extends MapboxPluginEntry {
         if ("moveToCurrentLocation".equals(action)) {
             boolean automatic = args.optJSONObject(0) != null && args.optJSONObject(0).optBoolean("automatic", false);
             cordova.getActivity().runOnUiThread(() -> {
+                if (!automatic && recenterOfflineIfActive(callbackContext)) return;
                 String problem = locationServiceProblem();
                 if (problem == null) {
                     super.execute(action, args, callbackContext);
