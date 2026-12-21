@@ -108,6 +108,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     private var pathLineColor: String = "#FF0000"
     private var pathLineWidth: Double = 3.0
     private var pathLineOpacity: Double = 1.0
+    /// Set by loadPath with gradientColors: the loaded track is drawn in TrackGradient pieces.
+    private var pathGradientColors: [UInt32]?
     private var pathSegments: [[CLLocationCoordinate2D]] = []
     private var currentSegment: [CLLocationCoordinate2D] = []
     // The live line is drawn in pieces of pathChunkPoints, so each GPS fix redraws only the
@@ -1531,20 +1533,58 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         guard let mapView = mapView else { return false }
         if lineAnnotationManager != nil { return true }
         lineAnnotationManager = mapView.annotations.makePolylineAnnotationManager()
+        // Round ends and joins: tracks turn smoothly, and gradient pieces meet without notches.
+        lineAnnotationManager?.lineCap = .round
         return lineAnnotationManager != nil
     }
 
-    /// Draws one polyline per finished segment. A segment needs two points to be a line.
+    /// Draws one polyline per finished segment, or, for a loaded path with gradientColors, the
+    /// TrackGradient pieces. A segment needs two points to be a line.
     private func drawSegmentAnnotations() {
         guard ensureLineAnnotationManager() else { return }
+        if let gradient = pathGradientColors {
+            drawGradientAnnotations(gradient)
+            return
+        }
         for segment in pathSegments where segment.count >= 2 {
             var annotation = PolylineAnnotation(lineCoordinates: segment)
             annotation.lineColor = StyleColor(colorOption(pathLineColor, defaultColor: .red))
             annotation.lineWidth = pathLineWidth
             annotation.lineOpacity = pathLineOpacity
+            annotation.lineJoin = .round
             pathAnnotations.append(annotation)
             lineAnnotationManager?.annotations.append(annotation)
         }
+    }
+
+    private func drawGradientAnnotations(_ colors: [UInt32]) {
+        let segments = pathSegments.map { segment in segment.map { ($0.latitude, $0.longitude) } }
+        var added: [PolylineAnnotation] = []
+        for piece in TrackGradient.pieces(segments, colors: colors) {
+            var annotation = PolylineAnnotation(
+                lineCoordinates: Array(pathSegments[piece.segment][piece.start...piece.end]))
+            annotation.lineColor = StyleColor(UIColor(
+                red: CGFloat((piece.color >> 16) & 0xFF) / 255,
+                green: CGFloat((piece.color >> 8) & 0xFF) / 255,
+                blue: CGFloat(piece.color & 0xFF) / 255,
+                alpha: CGFloat((piece.color >> 24) & 0xFF) / 255))
+            annotation.lineWidth = pathLineWidth
+            annotation.lineOpacity = pathLineOpacity
+            annotation.lineJoin = .round
+            added.append(annotation)
+        }
+        pathAnnotations.append(contentsOf: added)
+        lineAnnotationManager?.annotations.append(contentsOf: added)
+    }
+
+    /// One "#RRGGBB" or "#RRGGBBAA" colour as 0xAARRGGBB, or nil when it is not one.
+    private func argbColor(_ value: Any?) -> UInt32? {
+        guard var hex = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if hex.hasPrefix("#") { hex.removeFirst() }
+        guard hex.count == 6 || hex.count == 8,
+              hex.allSatisfy({ $0.isHexDigit }),
+              let parsed = UInt32(hex, radix: 16) else { return nil }
+        return hex.count == 6 ? 0xFF00_0000 | parsed : (parsed >> 8) | ((parsed & 0xFF) << 24)
     }
 
     private func updatePathAnnotation() {
@@ -1600,6 +1640,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         annotation.lineColor = StyleColor(colorOption(pathLineColor, defaultColor: .red))
         annotation.lineWidth = pathLineWidth
         annotation.lineOpacity = pathLineOpacity
+        annotation.lineJoin = .round
         return annotation
     }
 
@@ -1635,6 +1676,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             self.pathLineColor = options["lineColor"] as? String ?? "#FF0000"
             self.pathLineWidth = self.lineWidthOption(options["lineWidth"])
             self.pathLineOpacity = self.lineOpacityOption(options["lineOpacity"])
+            // Live tracking draws one colour; a gradient belongs to a loaded path only.
+            self.pathGradientColors = nil
 
             if self.boolOption(options["trackCamera"], defaultValue: true) {
                 // Start at the user's current position, even if they are standing still.
@@ -1805,7 +1848,22 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
             let lineColorHex = options["lineColor"] as? String ?? "#FF0000"
             let lineWidth = self.lineWidthOption(options["lineWidth"])
             let lineOpacity = self.lineOpacityOption(options["lineOpacity"])
+            var gradientColors: [UInt32]?
+            if let rawGradient = options["gradientColors"], !(rawGradient is NSNull) {
+                guard let values = rawGradient as? [Any],
+                      (2...TrackGradient.maxColors).contains(values.count) else {
+                    self.sendError("MAPBOX_INVALID_GRADIENT", command)
+                    return
+                }
+                let parsed = values.compactMap { self.argbColor($0) }
+                guard parsed.count == values.count else {
+                    self.sendError("MAPBOX_INVALID_GRADIENT", command)
+                    return
+                }
+                gradientColors = parsed
+            }
 
+            self.pathGradientColors = gradientColors
             self.pathLineColor = lineColorHex
             self.pathLineWidth = lineWidth
             self.pathLineOpacity = lineOpacity
@@ -4179,6 +4237,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         pathLineColor = "#FF0000"
         pathLineWidth = 3.0
         pathLineOpacity = 1.0
+        pathGradientColors = nil
         pathSegments.removeAll()
         currentSegment.removeAll()
         waypointSelectedCallbackId = nil

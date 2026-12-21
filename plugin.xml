@@ -61,6 +61,7 @@
         <source-file src="src/android/MapboxSecurity.java" target-dir="app/src/main/java/com/outsystems/mapbox" />
         <source-file src="src/android/LocationJitterFilter.java" target-dir="app/src/main/java/com/outsystems/mapbox" />
         <source-file src="src/android/MarkerIcons.java" target-dir="app/src/main/java/com/outsystems/mapbox" />
+        <source-file src="src/android/TrackGradient.java" target-dir="app/src/main/java/com/outsystems/mapbox" />
         <source-file src="src/android/MapboxPluginEntry.java" target-dir="app/src/main/java/com/outsystems/mapbox" />
         <source-file src="src/android/MapboxPluginPermissionEntry.java" target-dir="app/src/main/java/com/outsystems/mapbox" />
     </platform>
@@ -93,6 +94,7 @@
         <source-file src="src/ios/MapboxSecurity.swift" />
         <source-file src="src/ios/LocationJitterFilter.swift" />
         <source-file src="src/ios/MarkerIcons.swift" />
+        <source-file src="src/ios/TrackGradient.swift" />
         <source-file src="src/ios/MapboxPlugin.swift" />
         <source-file src="src/ios/MapboxPluginParity.swift" />
         <source-file src="src/ios/MapboxPluginPermissionParity.swift" />

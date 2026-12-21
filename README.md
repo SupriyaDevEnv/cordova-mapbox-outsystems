@@ -275,6 +275,7 @@ Every failure reaches the app as one error code string, never as message text. T
 | `MAPBOX_PATH_INPUT_TOO_LARGE` | Path input is too large. |
 | `MAPBOX_INVALID_PATH_JSON` | The path string is not valid JSON. |
 | `MAPBOX_PATH_POINTS_MISSING` | Path data must have a "points" array. |
+| `MAPBOX_INVALID_GRADIENT` | `gradientColors` must be 2 to 8 colours, each `#RRGGBB` or `#RRGGBBAA`. |
 
 ### Offline maps
 
@@ -1037,9 +1038,12 @@ window.MapboxPlugin.stopPathTracking()
 // Fetch saved points from your database, then:
 window.MapboxPlugin.loadPath({
   points: $parameters.SavedPoints,
-  segments: $parameters.SavedSegments   // optional; without it the hunt draws as one line
+  segments: $parameters.SavedSegments,  // optional; without it the hunt draws as one line
+  gradientColors: ["#2E7D32", "#9E9E9E", "#1E88E5"]  // optional; start → end colours along the track
 })
 ```
+
+`gradientColors` (2 to 8 colours) colours the track by distance from start to end; pause gaps stay gaps and the colour continues after them. See docs/path-tracking-api.md, Gradient tracks.
 
 ## Style Layers
 

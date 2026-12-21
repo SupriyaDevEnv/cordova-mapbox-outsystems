@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New:** `loadPath` accepts `gradientColors`, 2 to 8 colours spread along the track by distance walked, like AllTrails' recorded tracks. Pause gaps stay gaps and the colour continues after them. Invalid lists reject with `MAPBOX_INVALID_GRADIENT`. Without `gradientColors` paths draw exactly as before.
+- **Changed:** path lines now have round ends and round joins on Android and iOS, so sharp turns no longer show spikes or notches.
+
 - **Changed:** the user dot starts moving sooner when the user starts walking. Two consecutive Doppler-confirmed moving fixes now release a held dot (three were needed before); the walking profile counts 0.5 m/s as moving (was 0.6), and Doppler speeds the device rates within 2 m/s are trusted (was 1.5). A single Doppler spike while standing still still leaves the dot in place. Android and iOS are tested against the same new scenarios.
 
 - Added shared offline coverage, three-style downloads and status checks, projected selection polygons, offline marker thumbnails, group visibility and progress coordination. See docs/offline-maps-actions.md for startup and persistence hooks.

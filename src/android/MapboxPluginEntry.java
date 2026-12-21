@@ -82,6 +82,8 @@ import com.mapbox.maps.StyleObjectInfo;
 import com.mapbox.maps.StylePackLoadOptions;
 import com.mapbox.maps.TilesetDescriptorOptions;
 import com.mapbox.maps.extension.style.layers.properties.generated.IconAnchor;
+import com.mapbox.maps.extension.style.layers.properties.generated.LineCap;
+import com.mapbox.maps.extension.style.layers.properties.generated.LineJoin;
 import com.mapbox.maps.extension.style.layers.properties.PropertyValue;
 import com.mapbox.maps.plugin.PuckBearing;
 import com.mapbox.maps.plugin.Plugin;
@@ -282,6 +284,8 @@ public class MapboxPluginEntry extends CordovaPlugin {
     private int pathLineColor = DEFAULT_PATH_COLOR;
     private float pathLineWidth = 3.0f;
     private float pathLineOpacity = 1.0f;
+    // Set by loadPath with gradientColors: the loaded track is drawn in TrackGradient pieces.
+    private int[] pathGradientColors = null;
     private boolean isPathTrackingPaused = false;
     private final List<List<Point>> pathSegments = new ArrayList<>();
     private List<Point> currentSegment = null;
@@ -5082,6 +5086,8 @@ private boolean addMarkerInternal(
         }
 
         lineAnnotationManager = PolylineAnnotationManagerKt.createPolylineAnnotationManager(annotationPlugin, null);
+        // Round ends and joins: tracks turn smoothly, and gradient pieces meet without notches.
+        lineAnnotationManager.setLineCap(LineCap.ROUND);
         return true;
     }
 
@@ -5102,9 +5108,16 @@ private boolean addMarkerInternal(
         return total;
     }
 
-    /** Draws one polyline per finished segment. A segment needs two points to be a line. */
+    /**
+     * Draws one polyline per finished segment, or, for a loaded path with gradientColors, the
+     * TrackGradient pieces. A segment needs two points to be a line.
+     */
     private void drawSegmentAnnotations() {
         if (!ensureLineAnnotationManager()) {
+            return;
+        }
+        if (pathGradientColors != null) {
+            drawGradientAnnotations();
             return;
         }
         for (List<Point> segment : pathSegments) {
@@ -5115,8 +5128,55 @@ private boolean addMarkerInternal(
                 .withGeometry(LineString.fromLngLats(segment))
                 .withLineColor(pathLineColor)
                 .withLineWidth(pathLineWidth)
-                .withLineOpacity(pathLineOpacity)));
+                .withLineOpacity(pathLineOpacity)
+                .withLineJoin(LineJoin.ROUND)));
         }
+    }
+
+    private void drawGradientAnnotations() {
+        List<double[]> segments = new ArrayList<>(pathSegments.size());
+        for (List<Point> segment : pathSegments) {
+            double[] latLon = new double[segment.size() * 2];
+            for (int i = 0; i < segment.size(); i++) {
+                latLon[i * 2] = segment.get(i).latitude();
+                latLon[i * 2 + 1] = segment.get(i).longitude();
+            }
+            segments.add(latLon);
+        }
+        List<PolylineAnnotationOptions> pieces = new ArrayList<>();
+        for (TrackGradient.Piece piece : TrackGradient.pieces(segments, pathGradientColors)) {
+            pieces.add(new PolylineAnnotationOptions()
+                .withGeometry(LineString.fromLngLats(new ArrayList<>(
+                    pathSegments.get(piece.segment).subList(piece.start, piece.end + 1))))
+                .withLineColor(piece.color)
+                .withLineWidth(pathLineWidth)
+                .withLineOpacity(pathLineOpacity)
+                .withLineJoin(LineJoin.ROUND));
+        }
+        if (!pieces.isEmpty()) {
+            pathAnnotations.addAll(lineAnnotationManager.create(pieces));
+        }
+    }
+
+    /** gradientColors as ARGB, or null when absent. Throws IllegalArgumentException when invalid. */
+    private static int[] readGradientColors(JSONObject options) {
+        if (!options.has("gradientColors") || options.isNull("gradientColors")) {
+            return null;
+        }
+        JSONArray values = options.optJSONArray("gradientColors");
+        if (values == null || values.length() < 2 || values.length() > TrackGradient.MAX_COLORS) {
+            throw new IllegalArgumentException("gradientColors");
+        }
+        int[] colors = new int[values.length()];
+        for (int i = 0; i < values.length(); i++) {
+            String value = values.optString(i, null);
+            int parsed = MarkerIcons.parseColor(value, 0);
+            if (parsed == 0 && MarkerIcons.parseColor(value, 1) == 1) {
+                throw new IllegalArgumentException("gradientColors");
+            }
+            colors[i] = parsed;
+        }
+        return colors;
     }
 
     private void updatePathAnnotation() {
@@ -5174,7 +5234,8 @@ private boolean addMarkerInternal(
             .withGeometry(LineString.fromLngLats(new ArrayList<>(points)))
             .withLineColor(pathLineColor)
             .withLineWidth(pathLineWidth)
-            .withLineOpacity(pathLineOpacity);
+            .withLineOpacity(pathLineOpacity)
+            .withLineJoin(LineJoin.ROUND);
     }
 
     private void startPathTracking(JSONObject options, CallbackContext callback) {
@@ -5206,6 +5267,8 @@ private boolean addMarkerInternal(
             pathLineColor = MarkerIcons.parseColor(options.optString("lineColor", null), DEFAULT_PATH_COLOR);
             pathLineWidth = (float) readLineWidth(options);
             pathLineOpacity = (float) readLineOpacity(options);
+            // Live tracking draws one colour; a gradient belongs to a loaded path only.
+            pathGradientColors = null;
 
             String trackCamera = options.optString("trackCamera", "true");
             if ("true".equals(trackCamera)) {
@@ -5388,7 +5451,15 @@ private boolean addMarkerInternal(
             int lineColor = MarkerIcons.parseColor(options.optString("lineColor", null), DEFAULT_PATH_COLOR);
             double lineWidth = readLineWidth(options);
             double lineOpacity = readLineOpacity(options);
+            int[] gradientColors;
+            try {
+                gradientColors = readGradientColors(options);
+            } catch (IllegalArgumentException e) {
+                callback.error("MAPBOX_INVALID_GRADIENT");
+                return;
+            }
 
+            pathGradientColors = gradientColors;
             pathLineColor = lineColor;
             pathLineWidth = (float) lineWidth;
             pathLineOpacity = (float) lineOpacity;
@@ -6218,6 +6289,7 @@ private boolean addMarkerInternal(
         pathLineColor = DEFAULT_PATH_COLOR;
         pathLineWidth = 3.0f;
         pathLineOpacity = 1.0f;
+        pathGradientColors = null;
         pathSegments.clear();
         currentSegment = null;
         markerRecordIds.clear();

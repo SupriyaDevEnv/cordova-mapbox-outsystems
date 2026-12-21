@@ -446,6 +446,14 @@ function startMap(action, options) {
   });
 }
 
+// 2 to 8 colours, each "#RRGGBB" or "#RRGGBBAA" (the "#" is optional), like lineColor.
+function isGradientColors(value) {
+  return Array.isArray(value) && value.length >= 2 && value.length <= 8 &&
+    value.every(function (color) {
+      return typeof color === 'string' && /^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color.trim());
+    });
+}
+
 var api = {
   // Cancellation settles the old request; it does not mean the next map failed.
   isCancellationError: isCancellationError,
@@ -911,11 +919,14 @@ var api = {
     }
     // Style and segments may sit on the path object itself, as documented; an
     // explicit second argument still wins.
-    ['lineColor', 'lineWidth', 'lineOpacity', 'segments'].forEach(function (key) {
+    ['lineColor', 'lineWidth', 'lineOpacity', 'segments', 'gradientColors'].forEach(function (key) {
       if (options[key] === undefined && pathData[key] !== undefined) {
         options[key] = pathData[key];
       }
     });
+    if (options.gradientColors != null && !isGradientColors(options.gradientColors)) {
+      return Promise.reject('MAPBOX_INVALID_GRADIENT');
+    }
     options.points = pathData.points;
     return call('loadPath', [options]);
   },
