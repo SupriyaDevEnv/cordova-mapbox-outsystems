@@ -2,6 +2,8 @@
 
 ## Startup
 
+For a single OutSystems call, pass `waitForReady: true` to `configureOfflineStyles`. Its promise returns the final report once every style has been checked and any required downloads have finished. Check `allStylesReady` before proceeding. The default background behavior below applies when the option is omitted.
+
 After Cordova is ready, configure the plugin once per WebView. Supply three different Mapbox Studio URLs. Replace the example IDs with your own stable names. Configuration lasts for the session. Pass the URLs from application settings each time the app starts. The legacy single-style workflow remains available without configuration.
 
 ```js
@@ -16,6 +18,18 @@ await window.MapboxPlugin.configureOfflineStyles({
 ```
 
 Configure the plugin token and allowed marker image hosts using the existing Cordova preferences. Supply public HTTPS image URLs. For private pins the plugin skips image requests. The app owns any embedded ImageBinary values and inline data URLs.
+
+Configuration returns immediately after starting the native style check. It does not wait for downloads. New map sessions share this work. Missing or incomplete packs download in sequence and expired packs are refreshed. Requests can use cellular data. Concurrent identical configurations share the same check. Region downloads wait for preparation and recheck native storage. Opening an offline map does not wait for network access.
+
+For an optional final status, call this after configuration resolves.
+
+```js
+window.MapboxPlugin.whenOfflineStylesReady().then(function (report) {
+    alert(JSON.stringify(report));
+});
+```
+
+The report lists each style as available, downloaded, stale or failed. A stale pack was complete before a refresh could not finish. It counts toward alreadyDownloaded and refreshPending. Check failedStyles and allStylesReady separately from configuration success. Call configureOfflineStyles again to retry after connectivity returns. The region completion listener only reports region operations.
 
 ## Capture a selection
 
@@ -139,6 +153,6 @@ The latest saved record wins when marker IDs overlap. A new loadMarkers call wit
 
 Both platforms use shared tile coverage for new downloads. Android uses its default TileStore. iOS uses shared-tiles under Application Support. shared-data is separate from normal browsing data. A nonempty .complete file records the style URLs. Legacy per-region maps retain their read paths. Re-download those maps to join shared coverage. Old iOS copies may remain until region deletion. For updates where uninterrupted access is essential, download a new versioned ID before switching the application reference.
 
-The native download checks existing style packs and skips complete packs with a known future expiry. All three descriptors are supplied for the region. Style resources with unknown expiry go through SDK validation. Shared packs survive region deletion. Estimates use three times the default tile estimate unless a measured combined bytesPerTile is provided. They exclude style packs and thumbnails. The wifiOnly option restricts tile requests and image requests. Style pack requests have no equivalent restriction.
+The native download checks existing style packs and skips complete packs with no expiry or a future expiry. All three descriptors are supplied for the region. Shared packs survive region deletion. Estimates use three times the default tile estimate unless a measured combined bytesPerTile is provided. They exclude style packs and thumbnails. The wifiOnly option restricts tile requests and image requests. Style pack requests have no equivalent restriction.
 
 Test on both platforms with the actual three styles. Browse a distant location online, download two overlapping regions, restart in airplane mode, pan between both regions and the previously browsed location, switch all three styles, toggle initially hidden layers and marker groups, cancel during map and image stages, then delete one region. Confirm the shared image still renders in the other region. The renderer uses offline resources with networking disabled. A camera-tracked white mask covers the area outside the union of saved polygons. This is a visual overlay. Verify alignment during zooming, rotation, pitch, resizing and style changes. Close and reopen the view after changing downloaded coverage. Verify custom style sources and zoom coverage on device.

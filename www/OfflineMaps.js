@@ -109,6 +109,26 @@ function selectMarkers(list, polygon) {
 module.exports = function install(api, call, generation, cancelThumbnail, cache = imageStore(), forget = () => {}) {
   const base = Object.assign({}, api);
   let config, job, listener, offline = false;
+  let preparation, preparing = false;
+
+  // A WebView owns one warm-up, independent of the currently visible map.
+  async function prepare(styles) {
+    const results = [];
+    for (const {id,url} of styles) {
+      try {
+        const status = await call('prepareOfflineStyle', [{url}]);
+        results.push({id, status});
+      } catch (error) {
+        results.push({id, status:'failed', error:reason(error)});
+      }
+    }
+    const count = status => results.filter(r => r.status === status).length;
+    return {success: !count('failed'), totalStyles: results.length,
+      alreadyDownloaded: count('available') + count('stale'),
+      newlyDownloaded: count('downloaded'), failedStyles: count('failed'),
+      refreshPending: count('stale'), allStylesReady: !count('failed'), styles: results};
+  }
+  api.whenOfflineStylesReady = () => preparation || Promise.reject('MAPBOX_OFFLINE_STYLES_REQUIRED');
   const records = new Map(), hidden = new Set(), layers = new Map();
   const cancelled = 'MAPBOX_DOWNLOAD_CANCELLED';
   const reason = e => typeof e === 'string' && /^MAPBOX_[A-Z0-9_]+$/.test(e) ? e : 'MAPBOX_OFFLINE_STORAGE_FAILED';
@@ -192,6 +212,11 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
         notify(j, 'preparing', 0);
         check(j);
         notify(j, 'checking-styles', 2);
+        if (preparing) {
+          await Promise.race([preparation, new Promise(resolve => { j.stopWaiting = resolve; })]);
+          j.stopWaiting = null;
+          check(j);
+        }
         const styleUrls = [styleUrl].concat(config.urls.filter(url => url !== styleUrl));
         check(j);
         const result = await base[name](Object.assign(native, { regionId: id, styleUrl, styleUrls }));
@@ -315,6 +340,7 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
     if (active && active.stage === 'commit') return { cancelled: false };
     if (active) {
       active.cancelled = true;
+      if (active.stopWaiting) active.stopWaiting();
       cancelThumbnail();
     }
     const result = await base.cancelOfflineDownload();
@@ -471,7 +497,17 @@ module.exports = function install(api, call, generation, cancelThumbnail, cache 
     const urls = styles.map(s => s.url);
     const defaultUrl = options.defaultStyleUrl || urls[0];
     if (new Set(urls).size !== 3 || !urls.includes(defaultUrl)) throw 'MAPBOX_INVALID_OFFLINE_STYLES';
-    config = { urls, defaultUrl };
-    return { styleCount: urls.length, defaultStyleUrl: defaultUrl };
+    const key = JSON.stringify(styles.map(({id,url}) => [id,url]));
+    if (preparing && config.key !== key) throw 'MAPBOX_DOWNLOAD_IN_PROGRESS';
+    config = { urls, defaultUrl, key };
+    if (!preparing) {
+      preparing = true;
+      preparation = prepare(styles.map(({id,url}) => ({id,url}))).finally(() => { preparing = false; });
+    }
+    if (options.waitForReady === true) {
+      const report = await preparation;
+      return { ...report, styleCount: urls.length, defaultStyleUrl: defaultUrl, preparing: false };
+    }
+    return { styleCount: urls.length, defaultStyleUrl: defaultUrl, preparing: true };
   };
 };

@@ -347,7 +347,7 @@ public class MapboxPluginEntry extends CordovaPlugin {
         sessionCallbacks.removeIf(CallbackContext::isFinished);
         // initialize/initializeOffline register their own callback after closing the previous map.
         if (!"close".equals(action) && !"initialize".equals(action)
-                && !"initializeOffline".equals(action)) sessionCallbacks.add(callbackContext);
+                && !"initializeOffline".equals(action) && !"prepareOfflineStyle".equals(action)) sessionCallbacks.add(callbackContext);
         if (args.toString().length() > MapboxSecurity.MAX_INPUT_CHARS) {
             callbackContext.error("MAPBOX_INPUT_TOO_LARGE");
             return true;
@@ -447,6 +447,9 @@ public class MapboxPluginEntry extends CordovaPlugin {
                 callbackContext.success();
                 return true;
             }
+            case "prepareOfflineStyle":
+                prepareOfflineStyle(options.optString("url", ""), callbackContext);
+                return true;
             case "offlineStyleReady":
                 offlineStyleReady(options, callbackContext);
                 return true;
@@ -2477,7 +2480,7 @@ gestures.addOnMoveListener(moveGestureListener);
             callback.error(sanitizeError("MAPBOX_OFFLINE_STORAGE_FAILED", error));
             return;
         }
-        sendOfflineProgress("style-start", 0, 100);
+
 
         StylePackLoadOptions stylePackOptions = new StylePackLoadOptions.Builder()
             .glyphsRasterizationMode(GlyphsRasterizationMode.IDEOGRAPHS_RASTERIZED_LOCALLY)
@@ -2493,7 +2496,7 @@ gestures.addOnMoveListener(moveGestureListener);
                 for (com.mapbox.maps.StylePack pack : result.getValue()) {
                     if (pack.getRequiredResourceCount() > 0
                         && pack.getCompletedResourceCount() >= pack.getRequiredResourceCount()
-                        && pack.getExpires() != null && pack.getExpires().after(new java.util.Date())) {
+                        && (pack.getExpires() == null || pack.getExpires().after(new java.util.Date()))) {
                         missing.remove(pack.getStyleURI());
                     }
                 }
@@ -4401,6 +4404,89 @@ private boolean addMarkerInternal(
     }
 
     // Markers show a plain pin until their image arrives; one download serves every marker using it.
+    private OfflineManager startupManager;
+    private Cancelable startupLoad;
+    private Runnable startupTimeout;
+
+    private void stopStartupStyle() {
+        if (startupTimeout != null) styleHandler.removeCallbacks(startupTimeout);
+        startupTimeout = null;
+        startupManager = null;
+        if (startupLoad != null) startupLoad.cancel();
+        startupLoad = null;
+    }
+
+    private void prepareOfflineStyle(String url, CallbackContext callback) {
+        if (!styleAllowed(url)) { callback.error("MAPBOX_STYLE_URL_NOT_ALLOWED"); return; }
+        if (startupManager != null || isOfflineDownloading) { callback.error("MAPBOX_DOWNLOAD_IN_PROGRESS"); return; }
+        String token = getAccessToken();
+        if (token.isEmpty()) { callback.error("MAPBOX_TOKEN_MISSING"); return; }
+        TileStore previous = MapboxMapsOptions.getTileStore();
+        String path = MapboxMapsOptions.getDataPath();
+        try {
+            MapboxOptions.setAccessToken(token);
+            MapboxMapsOptions.setTileStore(legacyOfflineTileStore());
+            MapboxMapsOptions.setDataPath(ensureDataPath(new File(offlineRegionRoot(true), "shared-data")));
+            OfflineManager manager = new OfflineManager();
+            startupManager = manager;
+            startupTimeout = () -> {
+                if (startupManager != manager) return;
+                stopStartupStyle();
+                callback.error("MAPBOX_STYLE_PACK_TIMEOUT");
+            };
+            styleHandler.postDelayed(startupTimeout, 90000);
+            manager.getAllStylePacks(result -> styleHandler.post(() -> {
+                if (startupManager != manager) return;
+                if (!result.isValue()) {
+                    stopStartupStyle();
+                    callback.error("MAPBOX_REGION_READ_FAILED");
+                    return;
+                }
+                boolean existing = false;
+                for (com.mapbox.maps.StylePack pack : result.getValue()) {
+                    if (!url.equals(pack.getStyleURI()) || pack.getRequiredResourceCount() == 0
+                            || pack.getCompletedResourceCount() < pack.getRequiredResourceCount()) continue;
+                    if (pack.getExpires() == null || pack.getExpires().after(new java.util.Date())) {
+                        stopStartupStyle();
+                        callback.success("available");
+                        return;
+                    }
+                    existing = true;
+                }
+                final boolean stale = existing;
+                if (activeOfflineRegionId != null) {
+                    stopStartupStyle();
+                    if (stale) callback.success("stale"); else callback.error("MAPBOX_OFFLINE_MAP_ACTIVE");
+                    return;
+                }
+                try {
+                    StylePackLoadOptions options = new StylePackLoadOptions.Builder()
+                        .glyphsRasterizationMode(GlyphsRasterizationMode.IDEOGRAPHS_RASTERIZED_LOCALLY)
+                        .acceptExpired(false).build();
+                    startupLoad = manager.loadStylePack(url, options, progress -> {}, loaded -> styleHandler.post(() -> {
+                        if (startupManager != manager) return;
+                        startupLoad = null;
+                        stopStartupStyle();
+                        if (loaded.isValue() && loaded.getValue().getRequiredResourceCount() > 0
+                                && loaded.getValue().getCompletedResourceCount() >= loaded.getValue().getRequiredResourceCount())
+                            callback.success("downloaded");
+                        else if (stale) callback.success("stale");
+                        else callback.error("MAPBOX_STYLE_PACK_DOWNLOAD_FAILED");
+                    }));
+                } catch (RuntimeException error) {
+                    stopStartupStyle();
+                    callback.error("MAPBOX_STYLE_PACK_DOWNLOAD_FAILED");
+                }
+            }));
+        } catch (Exception error) {
+            stopStartupStyle();
+            callback.error("MAPBOX_OFFLINE_STORAGE_FAILED");
+        } finally {
+            MapboxMapsOptions.setTileStore(previous);
+            MapboxMapsOptions.setDataPath(path);
+        }
+    }
+
     private void offlineStyleReady(JSONObject options, CallbackContext callback) {
         runForSession(() -> {
             String url = options.optString("url", "");
@@ -6551,6 +6637,7 @@ private boolean addMarkerInternal(
     public void onDestroy() {
         cordova.getActivity().runOnUiThread(() -> {
             closeInternal();
+            stopStartupStyle();
             markerIcons.shutdown();
         });
         super.onDestroy();
@@ -6560,7 +6647,7 @@ private boolean addMarkerInternal(
     public void onReset() {
         // Invalidate queued work immediately, then release UI-owned resources.
         sessionGeneration++;
-        cordova.getActivity().runOnUiThread(this::closeInternal);
+        cordova.getActivity().runOnUiThread(() -> { stopStartupStyle(); closeInternal(); });
         super.onReset();
     }
 }

@@ -7,7 +7,7 @@ const styles = ['one', 'two', 'three'].map(id => ({ id, url: 'mapbox://styles/ac
 const polygon = {type:'Polygon',coordinates:[[[0,0],[4,0],[4,4],[0,4],[0,0]]]};
 const publicMarker = { Id: 'm1', Latitude:1, Longitude:1, CategoryId: 'water', ImageUrl: 'https://example.com/a.png' };
 
-async function setup() {
+async function setup(prepare = async () => 'available') {
   const calls = [], events = [], regions = new Map(), images = new Map(), refs = new Map();
   let progress, blocked, rejectImage;
   const snapshots = new Map();
@@ -52,6 +52,7 @@ async function setup() {
     estimateOfflineRegionSize: async () => ({estimatedBytes:1048576})
   };
   const configure = install(api, async (action, [opts]) => {
+    if (action === 'prepareOfflineStyle') return prepare(opts.url);
     if (action === 'hideOfflineMarkers') return calls.push(...opts.ids);
     if (action === 'offlineStyleReady') return { ready: opts.url !== blocked };
     assert.equal(action, 'offlineMarkerThumbnail');
@@ -187,4 +188,74 @@ test('layer and group preferences survive a style that lacks their IDs', async (
   block(null);
   await api.setMapStyle({styleUrl:styles[0].url});
   assert.deepEqual(calls.slice(-2),[layer,group]);
+});
+
+test('startup returns immediately, coalesces repeated configuration and gates region work', async () => {
+  const visited = [];
+  let resume;
+  const {api,configure,calls} = await setup(url => {
+    visited.push(url);
+    if (visited.length === 1) return new Promise(resolve => { resume = resolve; });
+    return visited.length === 2 ? 'downloaded' : 'available';
+  });
+  const again = await configure({styles});
+  assert.equal(again.preparing,true);
+  const region = api.downloadOfflineRegion({regionId:'test'});
+  assert.equal(calls.length,0);
+  resume('available');
+  const report = await api.whenOfflineStylesReady();
+  assert.deepEqual(visited, styles.map(s => s.url));
+  assert.equal(report.alreadyDownloaded,2);
+  assert.equal(report.newlyDownloaded,1);
+  assert.equal(report.allStylesReady,true);
+  await region;
+  assert.equal(calls[0].regionId,'test');
+});
+
+test('expired fallback and startup errors are reported independently and can retry', async () => {
+  let retry = false;
+  const {api,configure} = await setup(url => {
+    if (!retry && url === styles[0].url) throw 'MAPBOX_STYLE_PACK_DOWNLOAD_FAILED';
+    if (!retry && url === styles[1].url) return 'stale';
+    return 'available';
+  });
+  const report = await api.whenOfflineStylesReady();
+  assert.equal(report.failedStyles,1);
+  assert.equal(report.refreshPending,1);
+  assert.equal(report.allStylesReady,false);
+  assert.equal(report.styles[0].error,'MAPBOX_STYLE_PACK_DOWNLOAD_FAILED');
+  retry = true;
+  await configure({styles});
+  assert.equal((await api.whenOfflineStylesReady()).alreadyDownloaded,3);
+});
+
+test('one configuration call waits for the missing pack and reports reuse', async () => {
+  const stored = new Set(styles.slice(0,2).map(s => s.url));
+  let resume;
+  const {configure} = await setup(async url => {
+    if (stored.has(url)) return 'available';
+    await new Promise(resolve => { resume = resolve; });
+    stored.add(url);
+    return 'downloaded';
+  });
+  const pending = configure({styles, waitForReady:true});
+  await new Promise(resolve => setImmediate(resolve));
+  resume();
+  const result = await pending;
+  assert.equal(result.preparing,false);
+  assert.equal(result.allStylesReady,true);
+  assert.equal(result.alreadyDownloaded,2);
+  assert.equal(result.newlyDownloaded,1);
+  assert.equal((await configure({styles, waitForReady:true})).newlyDownloaded,0);
+});
+
+test('native startup and region downloads reuse complete undated packs', () => {
+  const java = fs.readFileSync('src/android/MapboxPluginEntry.java','utf8');
+  const swift = fs.readFileSync('src/ios/MapboxPlugin.swift','utf8');
+  assert.equal(java.split('pack.getExpires() == null ||').length-1,2);
+  assert.equal(swift.split('pack.expires ?? .distantFuture').length-1,2);
+  for (const source of [java,swift]) {
+    assert.ok(source.includes('prepareOfflineStyle'));
+    assert.ok(!source.includes('"style-start"'));
+  }
 });

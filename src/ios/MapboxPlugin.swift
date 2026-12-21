@@ -2359,7 +2359,6 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 force: true
             )
         }
-        sendOfflineProgress(phase: "style-start", completed: 0, required: 100, force: detailedProgress)
 
         guard let stylePackOptions = StylePackLoadOptions(
             glyphsRasterizationMode: .ideographsRasterizedLocally,
@@ -2455,7 +2454,7 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 if case .success(let packs) = result {
                     for pack in packs where pack.requiredResourceCount > 0 &&
                         pack.completedResourceCount >= pack.requiredResourceCount &&
-                        (pack.expires ?? .distantPast) > Date() {
+                        (pack.expires ?? .distantFuture) > Date() {
                         missing.removeAll { $0.rawValue == pack.styleURI }
                     }
                 }
@@ -3528,6 +3527,106 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
         }
     }
 
+    // Startup work survives map initialization, but ends with its Cordova WebView.
+    private var startupManager: OfflineManager?
+    private var startupLoad: Cancelable?
+    private var startupTimeout: DispatchWorkItem?
+
+    private func stopStartupStyle() {
+        startupTimeout?.cancel()
+        startupTimeout = nil
+        startupManager = nil
+        startupLoad?.cancel()
+        startupLoad = nil
+    }
+
+    @objc(prepareOfflineStyle:)
+    func prepareOfflineStyle(command: CDVInvokedUrlCommand) {
+        DispatchQueue.main.async {
+            let options = command.argument(at: 0) as? [String: Any] ?? [:]
+            guard let url = options["url"] as? String, self.styleAllowed(url),
+                  let uri = StyleURI(rawValue: url) else {
+                self.sendError("MAPBOX_STYLE_URL_NOT_ALLOWED", command)
+                return
+            }
+            guard self.startupManager == nil, !self.isOfflineDownloading else {
+                self.sendError("MAPBOX_DOWNLOAD_IN_PROGRESS", command)
+                return
+            }
+            let token = self.getAccessToken()
+            guard !token.isEmpty else { self.sendError("MAPBOX_TOKEN_MISSING", command); return }
+            MapboxOptions.accessToken = token
+            let previous = MapboxMapsOptions.tileStore
+            let path = MapboxMapsOptions.dataPath
+            defer {
+                MapboxMapsOptions.tileStore = previous
+                MapboxMapsOptions.dataPath = path
+            }
+            do {
+                let root = try self.offlineRegionRoot(create: true)
+                let tiles = root.appendingPathComponent("shared-tiles", isDirectory: true)
+                let data = root.appendingPathComponent("shared-data", isDirectory: true)
+                for folder in [tiles, data] {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                }
+                MapboxMapsOptions.tileStore = TileStore.shared(for: tiles)
+                MapboxMapsOptions.dataPath = data
+                let manager = OfflineManager()
+                self.startupManager = manager
+                func finish(_ status: String) {
+                    guard self.startupManager === manager else { return }
+                    self.stopStartupStyle()
+                    if status.hasPrefix("MAPBOX_") { self.sendError(status, command); return }
+                    let result = CDVPluginResult(status: CDVCommandStatus_OK, messageAs: status)
+                    self.commandDelegate.send(result, callbackId: command.callbackId)
+                }
+                let timeout = DispatchWorkItem { finish("MAPBOX_STYLE_PACK_TIMEOUT") }
+                self.startupTimeout = timeout
+                DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: timeout)
+                manager.allStylePacks { result in
+                    DispatchQueue.main.async {
+                        guard self.startupManager === manager else { return }
+                        guard case .success(let packs) = result else {
+                            finish("MAPBOX_REGION_READ_FAILED")
+                            return
+                        }
+                        let existing = packs.first {
+                            $0.styleURI == url && $0.requiredResourceCount > 0 &&
+                                $0.completedResourceCount >= $0.requiredResourceCount
+                        }
+                        if let pack = existing, (pack.expires ?? .distantFuture) > Date() {
+                            finish("available")
+                            return
+                        }
+                        if self.activeOfflineRegionId != nil {
+                            finish(existing == nil ? "MAPBOX_OFFLINE_MAP_ACTIVE" : "stale")
+                            return
+                        }
+                        guard let loadOptions = StylePackLoadOptions(
+                            glyphsRasterizationMode: .ideographsRasterizedLocally,
+                            metadata: ["source": "startup"], acceptExpired: false
+                        ) else { finish("MAPBOX_STYLE_PACK_DOWNLOAD_FAILED"); return }
+                        self.startupLoad = manager.loadStylePack(for: uri, loadOptions: loadOptions) { _ in
+                        } completion: { response in
+                            DispatchQueue.main.async {
+                                guard self.startupManager === manager else { return }
+                                self.startupLoad = nil
+                                if case .success(let pack) = response, pack.requiredResourceCount > 0,
+                                   pack.completedResourceCount >= pack.requiredResourceCount {
+                                    finish("downloaded")
+                                } else {
+                                    finish(existing == nil ? "MAPBOX_STYLE_PACK_DOWNLOAD_FAILED" : "stale")
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch {
+                self.sendError("MAPBOX_OFFLINE_STORAGE_FAILED", command)
+            }
+        }
+    }
+
     @objc(offlineStyleReady:)
     func offlineStyleReady(command: CDVInvokedUrlCommand) {
         rememberCommand(command)
@@ -4217,17 +4316,20 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
     }
 
     override func dispose() {
+        stopStartupStyle()
         if Thread.isMainThread { closeInternal() }
         else { DispatchQueue.main.sync { self.closeInternal() } }
         super.dispose()
     }
 
     override func onAppTerminate() {
+        stopStartupStyle()
         closeInternal()
         super.onAppTerminate()
     }
 
     override func onReset() {
+        stopStartupStyle()
         closeInternal()
         super.onReset()
     }

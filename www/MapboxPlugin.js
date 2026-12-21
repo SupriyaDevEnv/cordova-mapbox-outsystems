@@ -48,7 +48,7 @@ function cancelCallbacks() {
   hasInitialMinZoom = false;
   var old = Array.from(callbacks);
   old.forEach(function (record) {
-    if (record.action === 'close') return;
+    if (record.action === 'close' || record.action === 'prepareOfflineStyle') return;
     callbacks.delete(record);
     record.active = false;
     if (!record.stream && record.error) {
