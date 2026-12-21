@@ -1873,18 +1873,10 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 gradientColors = parsed
             }
 
-            self.pathGradientColors = gradientColors
-            self.pathLineColor = lineColorHex
-            self.pathLineWidth = lineWidth
-            self.pathLineOpacity = lineOpacity
-            self.isPathVisible = true
-
             // Keep each valid point's original index so segment ranges still line up
             // when invalid points are skipped.
             var validPoints: [CLLocationCoordinate2D] = []
             var validIndexes: [Int] = []
-            // A loaded path replaces any live segment.
-            self.currentSegment.removeAll()
             for (index, pointDict) in pointsArray.enumerated() {
                 let lat = self.doubleOption(pointDict["lat"] ?? pointDict["latitude"], defaultValue: Double.nan)
                 let lon = self.doubleOption(pointDict["lon"] ?? pointDict["lng"] ?? pointDict["longitude"], defaultValue: Double.nan)
@@ -1898,10 +1890,8 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                 return
             }
 
-            self.pathPoints = validPoints
-
             // Optional segments keep the pause gaps; without them the path is one line.
-            self.pathSegments.removeAll()
+            var nextSegments: [[CLLocationCoordinate2D]] = []
             if let segmentObjects = options["segments"] as? [[String: Any]] {
                 for segmentObject in segmentObjects.prefix(1000) {
                     guard let startIndex = (segmentObject["startIndex"] as? NSNumber)?.intValue,
@@ -1913,18 +1903,28 @@ class MapboxPlugin: CDVPlugin, CLLocationManagerDelegate, UIGestureRecognizerDel
                         part.append(validPoints[position])
                     }
                     if !part.isEmpty {
-                        self.pathSegments.append(part)
+                        nextSegments.append(part)
                     }
                 }
             }
-            if self.pathSegments.isEmpty {
-                self.pathSegments.append(validPoints)
+            if nextSegments.isEmpty {
+                nextSegments.append(validPoints)
             }
 
             guard self.ensureLineAnnotationManager() else {
                 self.sendError("MAPBOX_PATH_LAYER_UNAVAILABLE", command)
                 return
             }
+
+            self.pathGradientColors = gradientColors
+            self.pathLineColor = lineColorHex
+            self.pathLineWidth = lineWidth
+            self.pathLineOpacity = lineOpacity
+            self.isPathVisible = true
+            self.pathPoints = validPoints
+            self.pathSegments = nextSegments
+            // A loaded path replaces any live segment.
+            self.currentSegment.removeAll()
 
             // Clear any existing path annotations
             self.lineAnnotationManager?.annotations.removeAll()

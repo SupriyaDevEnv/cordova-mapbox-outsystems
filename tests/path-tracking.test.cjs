@@ -133,6 +133,22 @@ test('both platforms validate gradientColors and draw TrackGradient pieces with 
   }
 });
 
+test('failed loadPath calls do not commit style or path state', () => {
+  const androidLoad = android.split('private void loadPath(')[1].split('private void clearPaths(')[0];
+  const androidCommit = androidLoad.indexOf('pathGradientColors = gradientColors');
+  const androidValidate = androidLoad.indexOf('MAPBOX_PATH_TOO_FEW_VALID_POINTS');
+  const androidManager = androidLoad.indexOf('MAPBOX_PATH_LAYER_UNAVAILABLE');
+  assert.ok(androidCommit > androidValidate);
+  assert.ok(androidCommit > androidManager);
+
+  const iosLoad = ios.split('func loadPath(command:')[1].split('@objc(clearPaths:', 1)[0];
+  const iosCommit = iosLoad.indexOf('self.pathGradientColors = gradientColors');
+  const iosValidate = iosLoad.indexOf('MAPBOX_PATH_TOO_FEW_VALID_POINTS');
+  const iosManager = iosLoad.indexOf('MAPBOX_PATH_LAYER_UNAVAILABLE');
+  assert.ok(iosCommit > iosValidate);
+  assert.ok(iosCommit > iosManager);
+});
+
 test('the gradient helpers share their limits on both platforms', () => {
   const javaHelper = fs.readFileSync(path.join(root, 'src/android/TrackGradient.java'), 'utf8');
   const swiftHelper = fs.readFileSync(path.join(root, 'src/ios/TrackGradient.swift'), 'utf8');
