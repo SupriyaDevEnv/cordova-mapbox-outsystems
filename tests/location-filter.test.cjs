@@ -46,6 +46,7 @@ test('both platforms use the same three tracking profiles with identical thresho
 test('both platforms share the filter constants and decision codes', () => {
   for (const [javaName, swiftName] of [
     ['SPEED_ACCURACY_LIMIT_MPS', 'speedAccuracyLimitMps'],
+    ['DOPPLER_EXIT_FIXES', 'dopplerExitFixes'],
     ['DISPLAY_SPEED_FLOOR_MPS', 'displaySpeedFloorMps'],
     ['FUTURE_TOLERANCE_MS', 'futureToleranceMs'],
     ['GOOD_ACCURACY_METERS', 'goodAccuracyMeters'],

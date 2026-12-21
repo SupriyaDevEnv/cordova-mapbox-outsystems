@@ -802,7 +802,7 @@ window.MapboxPlugin.setUserTrackingEnabled({
 A phone that is lying still, especially indoors, reports positions that wander by 10 to 50 m. Read naively, those wobbles look like movement at walking or even driving speed. On both platforms every fix now passes through one filter before it reaches the user dot, the camera, the recorded path or JavaScript:
 
 - Fixes less accurate than 25 m, older than 10 s, out of order, or implying an impossible jump are ignored. Before the first good fix, the dot shows a rough position and moves only when a better one arrives.
-- The dot stays still until movement is confirmed: about 3 consecutive fixes showing either a Doppler speed or a step beyond the fix's own accuracy circle. It is held again after 4 fixes without movement.
+- The dot stays still until movement is confirmed: 2 consecutive fixes with a trusted Doppler speed of walking pace or more (on `"walking"`, 0.5 m/s with the device rating the speed within 2 m/s), or about 3 consecutive fixes that show either that speed or a step beyond the fix's own accuracy circle. It is held again after 4 fixes without movement.
 - After 15 s without a usable fix, or once 3 agreeing fixes show the user really is somewhere else, the path starts a new segment instead of drawing a straight line through buildings.
 
 Choose the thresholds with `trackingProfile`: `"walking"` (default, up to about 29 km/h), `"cycling"` (up to 72 km/h) or `"driving"` (up to 216 km/h). Use `"driving"` for vehicles: with `"walking"`, fast travel is treated as GPS jumps and recorded in short segments. Anything else rejects the call.

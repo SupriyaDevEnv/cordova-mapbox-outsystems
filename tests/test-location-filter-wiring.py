@@ -141,7 +141,7 @@ class Main {
         // 3. Stopping after a short final step records the true end point once.
         p = new Main();
         for (int t = 0; t <= 8; t++) p.handleFilteredLocation(fix(t, 0, 1.4 * t, 4, t == 0 ? 0 : 1.4f));
-        p.handleFilteredLocation(fix(9, 0, 12.2, 4, 0));
+        p.handleFilteredLocation(fix(9, 0, 14.0, 4, 0));
         int recorded = p.pathPoints.size();
         p.appendPathFinishPoint();
         check(p.pathPoints.size() == recorded + 1, "finish point added");

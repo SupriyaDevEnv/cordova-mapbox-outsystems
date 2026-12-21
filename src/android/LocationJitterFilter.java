@@ -85,12 +85,18 @@ final class LocationJitterFilter {
         }
     }
 
-    static final Profile WALKING = new Profile("walking", 25, 8, 2, 0.6, 0.3, 3, 4, 10_000L, 15_000L, 0.7, 3);
+    static final Profile WALKING = new Profile("walking", 25, 8, 2, 0.5, 0.3, 3, 4, 10_000L, 15_000L, 0.7, 3);
     static final Profile CYCLING = new Profile("cycling", 25, 20, 3, 1.5, 0.5, 2, 4, 10_000L, 15_000L, 0.8, 3);
     static final Profile DRIVING = new Profile("driving", 30, 60, 5, 2.5, 0.8, 2, 4, 10_000L, 20_000L, 0.9, 3);
 
     /** A Doppler speed is trusted only when the device rates it at least this precise. */
-    static final double SPEED_ACCURACY_LIMIT_MPS = 1.5;
+    static final double SPEED_ACCURACY_LIMIT_MPS = 2.0;
+    /**
+     * Consecutive Doppler-confirmed moving fixes that release a held dot. Doppler speed is
+     * measured, not inferred from wandering positions, so it needs less evidence than the
+     * profile's exitStationaryFixes (which also counts fixes that merely moved away).
+     */
+    static final int DOPPLER_EXIT_FIXES = 2;
     /** Reported speeds below this are shown as 0. */
     static final double DISPLAY_SPEED_FLOOR_MPS = 0.5;
     /** Fixes up to this much in the future are tolerated (clock rounding). */
@@ -168,6 +174,7 @@ final class LocationJitterFilter {
     private double lastSeenAccuracy = Double.NaN;
     private boolean moving;
     private int movingStreak;
+    private int dopplerMovingStreak;
     private int stillStreak;
     private final List<Fix> jumpCandidates = new ArrayList<>();
     private boolean hasDisplay;
@@ -196,6 +203,7 @@ final class LocationJitterFilter {
         lastSeenAccuracy = Double.NaN;
         moving = false;
         movingStreak = 0;
+        dopplerMovingStreak = 0;
         stillStreak = 0;
         jumpCandidates.clear();
         hasDisplay = false;
@@ -337,12 +345,14 @@ final class LocationJitterFilter {
 
         if (!moving) {
             movingStreak = (dopplerMoving || (outside && !dopplerStill)) ? movingStreak + 1 : 0;
-            if (movingStreak < profile.exitStationaryFixes) {
+            dopplerMovingStreak = dopplerMoving ? dopplerMovingStreak + 1 : 0;
+            if (movingStreak < profile.exitStationaryFixes && dopplerMovingStreak < DOPPLER_EXIT_FIXES) {
                 lastSpeed = 0;
                 return finish(result, Decision.HELD_STATIONARY);
             }
             moving = true;
             movingStreak = 0;
+            dopplerMovingStreak = 0;
             stillStreak = 0;
         }
 
@@ -367,6 +377,7 @@ final class LocationJitterFilter {
             moving = false;
             stillStreak = 0;
             movingStreak = 0;
+            dopplerMovingStreak = 0;
             lastSpeed = 0;
         }
         return finish(result, Decision.HELD_WITHIN_ACCURACY);
@@ -385,6 +396,7 @@ final class LocationJitterFilter {
         lastGood = fix;
         jumpCandidates.clear();
         movingStreak = 0;
+        dopplerMovingStreak = 0;
         stillStreak = 0;
         lastSpeed = dopplerUsable(fix) ? fix.speed : 0;
         result.record = true;
